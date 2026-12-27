@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ayla RSI Hunter</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><span class="logo">A<span>↗</span></span><div><strong>AYLA RSI</strong><small>HUNTER</small></div></div>
+  <nav aria-label="Розділи">
+    <button data-tab="overview" class="nav active"><span aria-hidden="true">▦</span> Огляд</button>
+    <button data-tab="market" class="nav"><span aria-hidden="true">⌁</span> Ринок</button>
+    <button data-tab="trades" class="nav"><span aria-hidden="true">⇄</span> Угоди</button>
+    <button data-tab="backtest" class="nav"><span aria-hidden="true">◫</span> Бектест</button>
+    <button data-tab="diagnostics" class="nav"><span aria-hidden="true">⛭</span> Діагностика</button>
+  </nav>
+  <div class="side-foot"><span class="dot" id="side-dot"></span><span id="side-status">Підключення…</span><small id="version">v1.0.0</small></div>
+</aside>
+<div class="workspace">
+  <header class="topbar"><div><h1 id="page-title">Огляд портфелів</h1><p id="page-subtitle">Віртуальні ф’ючерсні рахунки · USDT perpetual</p></div><div class="top-right"><span id="mode" class="pill">PAPER ONLY</span><button id="refresh" class="btn ghost" title="Оновити активний розділ">↻ Оновити</button></div></header>
+  <main>
+    <div id="notice" class="notice" hidden role="alert"></div>
+    <section id="overview" class="tab active">
+      <div class="statusbar panel">
+        <div><div class="statusline"><span class="dot" id="main-dot"></span><strong id="scanner-status">Підключення…</strong></div><small id="scan-detail">Очікування даних</small></div>
+        <div class="actions"><button id="scan" class="btn ghost" title="Запитати новий цикл сканування; обробляються тільки закриті свічки">Сканувати</button><button id="pause" class="btn" title="Пауза не пропускає історію. Після відновлення пропущені свічки дограються.">Пауза</button></div>
+      </div>
+      <div class="section-heading"><h2>Стратегії</h2><span id="risk-summary" class="muted"></span></div>
+      <div id="strategy-cards" class="strategy-grid"></div>
+      <div class="panel chart-panel">
+        <div class="section-heading"><div><h2>Динаміка капіталу</h2><p class="muted">Сума рівнозважених субрахунків, USDT</p></div><select id="history-days" aria-label="Період графіка"><option value="7">7 днів</option><option value="30" selected>30 днів</option><option value="90">90 днів</option><option value="180">180 днів</option></select></div>
+        <div id="history-legend" class="legend"></div><canvas id="history-chart" height="230" aria-label="Графік капіталу paper портфелів"></canvas><div id="history-empty" class="empty">Перші точки з'являться після обробки повної годинної свічки для всіх монет.</div>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><h2>Відкриті позиції</h2><span id="position-count" class="pill neutral">0</span></div>
+        <div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід</th><th>Маржа</th><th>SL / TP</th><th>Нереаліз. PnL</th><th>Джерело</th></tr></thead><tbody id="positions"></tbody></table></div>
+        <div id="positions-empty" class="empty">Немає відкритих paper-позицій.</div>
+      </div>
+    </section>
+
+    <section id="market" class="tab">
+      <div class="panel">
+        <div class="section-heading"><div><h2>Монети та стан індикаторів</h2><p class="muted">RSI(14) на останній закритій 1H; EMA200 на останній закритій 4H.</p></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Пара</th><th>Ціна</th><th>RSI 1H</th><th>EMA200 4H</th><th>Тренд 4H</th><th>Остання свічка UTC</th><th>Стан</th></tr></thead><tbody id="markets"></tbody></table></div>
+      </div>
+      <div class="panel"><div class="section-heading"><h2>Баланс за монетами</h2><span class="muted">Кожна стратегія має незалежні субрахунки.</span></div><div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Монета</th><th>Капітал</th><th>PnL</th><th>Угод</th><th>Max DD</th></tr></thead><tbody id="account-rows"></tbody></table></div></div>
+    </section>
+
+    <section id="trades" class="tab">
+      <div class="panel">
+        <div class="section-heading"><div><h2>Журнал закритих угод</h2><p class="muted">Усі PnL з урахуванням комісії, funding і модельного прослизання.</p></div><a href="/api/trades.csv" class="btn ghost" id="export-trades">CSV (до 10 000)</a></div>
+        <div class="filters"><label>Стратегія<select id="trade-strategy"><option value="">Усі</option><option value="rsi_short">RSI Short</option><option value="trend_short">RSI Trend Short</option><option value="adaptive">RSI Adaptive</option></select></label><label>Монета<select id="trade-symbol"><option value="">Усі</option></select></label></div>
+        <div class="table-wrap"><table><thead><tr><th>Закриття UTC</th><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід → вихід</th><th>Причина</th><th>Комісії</th><th>Funding</th><th>PnL</th><th>Джерело</th></tr></thead><tbody id="trade-rows"></tbody></table></div>
+        <div id="trade-empty" class="empty">Угод поки немає.</div>
+        <div class="pager"><button class="btn ghost" id="prev">←</button><span id="trade-pages">0 угод</span><button class="btn ghost" id="next">→</button></div>
+      </div>
+    </section>
+
+    <section id="backtest" class="tab">
+      <div class="panel">
+        <div class="section-heading"><div><h2>Історичне тестування</h2><p class="muted">Вбудовані реальні 15m свічки Bybit, mark price і funding. Архів: 01.01.2025–24.12.2026.</p></div></div>
+        <div class="presets"><button class="btn ghost preset" data-start="2025-01-01" data-end="2025-12-31">2025</button><button class="btn ghost preset" data-start="2026-01-01" data-end="2026-12-24">2026</button><button class="btn ghost preset" data-start="2026-10-01" data-end="2026-12-24">IV квартал 2026</button><button class="btn ghost preset" data-start="2025-01-01" data-end="2026-12-24">Увесь період</button></div>
+        <form id="backtest-form">
+          <div class="form-grid">
+            <label>Початок (UTC)<input id="bt-start" type="date" min="2025-01-01" max="2026-12-24" value="2026-01-01" required></label>
+            <label>Кінець (включно)<input id="bt-end" type="date" min="2025-01-01" max="2026-12-24" value="2026-12-24" required></label>
+            <label title="Окремий віртуальний портфель для кожної стратегії">Капітал / стратегія, USDT<input id="bt-capital" type="number" min="10" max="1000000" step="10" value="100" required></label>
+            <label>Плече<select id="bt-leverage"><option>1</option><option>3</option><option>5</option><option selected>7</option></select></label>
+            <label title="Частка балансу окремої монети; не номінал позиції">Маржа, %<input id="bt-margin" type="number" min="1" max="95" step="1" value="10" required></label>
+            <label>Прослизання на сторону, %<input id="bt-slip" type="number" min="0" max="1" step="0.01" value="0.02" required></label>
+            <label>Комісія на сторону, %<input id="bt-fee" type="number" min="0" max="1" step="0.001" value="0.055" required></label>
+          </div>
+          <fieldset><legend>Стратегії</legend><div class="check-grid"><label><input type="checkbox" name="strategy" value="rsi_short" checked> RSI Short</label><label><input type="checkbox" name="strategy" value="trend_short" checked> RSI Trend Short</label><label><input type="checkbox" name="strategy" value="adaptive" checked> RSI Adaptive</label></div></fieldset>
+          <fieldset><legend>Монети</legend><div class="check-grid" id="bt-coins"></div></fieldset>
+          <div class="actions"><button type="submit" class="btn" id="bt-run">Запустити бектест</button><span id="bt-state" class="muted" role="status"></span></div>
+          <progress id="bt-progress" max="100" value="0" hidden></progress>
+        </form>
+        <p class="footnote">Бектест незалежний від live paper; наприкінці періоду всі позиції примусово закриваються. Не є прогнозом майбутньої прибутковості.</p>
+      </div>
+      <div id="bt-results" hidden>
+        <div class="section-heading"><h2 id="bt-result-title">Результати</h2><button class="btn ghost" id="bt-export">Експорт JSON</button></div>
+        <div id="bt-cards" class="strategy-grid"></div>
+        <div class="panel chart-panel"><h2>Вартість портфеля</h2><div id="bt-legend" class="legend"></div><canvas id="bt-chart" height="250" aria-label="Графік результатів бектесту"></canvas></div>
+        <div class="panel"><h2>Результати за монетами</h2><div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Монета</th><th>Дохідність</th><th>Угоди</th><th>Win Rate</th><th>PF</th><th>Max DD</th><th>Ліквідації</th></tr></thead><tbody id="bt-coin-rows"></tbody></table></div></div>
+        <div class="panel"><h2>Прибутковість за місяцями</h2><div class="table-wrap"><table><thead id="bt-month-head"></thead><tbody id="bt-month-rows"></tbody></table></div></div>
+      </div>
+    </section>
+
+    <section id="diagnostics" class="tab">
+      <div class="panel"><div class="section-heading"><h2>Стан системи</h2><button class="btn ghost" id="diag-export">JSON</button></div><div id="diag-grid" class="detail-grid"></div></div>
+      <div class="panel"><h2>Останні сигнали</h2><div class="table-wrap"><table><thead><tr><th>Час UTC</th><th>Стратегія</th><th>Монета</th><th>Сигнал</th><th>RSI</th><th>Джерело</th></tr></thead><tbody id="diag-signals"></tbody></table></div><div id="signals-empty" class="empty">Сигнали ще не сформовані.</div></div>
+      <div class="panel"><h2>Журнал системи</h2><div id="diag-events" class="log-list"></div></div>
+      <div class="panel"><h2>Модель виконання</h2><ul class="details"><li>Тільки закриті 15m свічки. Сигнал на попередній закритій 1H, виконання змодельоване за відкриттям наступної свічки.</li><li>Вхід і вихід стають видимими після закриття базової свічки; затримка до 15–16 хвилин. Пропущені свічки позначаються як відтворення, а не live-спостереження.</li><li>Комісії, funding, прослизання, SL/TP і приблизна ліквідація. Не моделюється мінімальний розмір ордера, тиковий спред, точні біржові ризик-тири.</li><li>SQLite з атомарним записом курсора кожної монети та позицій; після перезапуску продовжує з останньої збереженої свічки.</li></ul></div>
+    </section>
+  </main>
+  <footer>AYLA RSI HUNTER · Paper only · Усі часові мітки UTC</footer>
+</div>
+</body></html>

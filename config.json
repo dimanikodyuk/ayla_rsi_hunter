@@ -1,0 +1,15 @@
+{
+  "host": "0.0.0.0",
+  "port": 8100,
+  "paper_capital": 100.0,
+  "leverage": 7,
+  "margin_fraction": 0.1,
+  "fee": 0.00055,
+  "slippage": 0.0002,
+  "maintenance_margin": 0.005,
+  "scan_seconds": 45,
+  "warmup_4h_bars": 400,
+  "history_retention_days": 180,
+  "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"],
+  "bybit_endpoints": ["https://api.bybit.com", "https://api.bybit.nl"]
+}

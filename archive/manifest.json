@@ -1,0 +1,51 @@
+{
+  "source": "Bybit V5 linear perpetual public API (previous verified download)",
+  "start": "2024-11-01",
+  "test_start": "2025-01-01",
+  "end_exclusive": "2026-12-25",
+  "interval_minutes": 15,
+  "symbols": {
+    "BTCUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "1577007ce522b99a5d3401f6955a46f6236c7651ebcc985f5816fe87014281c9",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    },
+    "ETHUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "15cd2254c3b0f68f90ae39b2155602ca4b178a1cf2bab3c4e51f15598ab4db88",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    },
+    "SOLUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "0c67d9cc1e22e56daba6b0a72d2aa1dae60514a6d04609b7ac252ff244bcd127",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    },
+    "XRPUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "d7e0e8c536cbe5fae952e6a44321ea89a6c6d68972f9d18e3fb8a7c828f81992",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    },
+    "DOGEUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "9a09ecd8c4b71f52e7bf85e1f3d6afc20d51550c7721cc22dc54a7f5bde62557",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    },
+    "BNBUSDT": {
+      "bars": 75264,
+      "funding_events": 2352,
+      "sha256": "c8ab28186180813436f94ac64509e647965dc049e42ee45808a60e5747288048",
+      "first_ms": 1730419200000,
+      "last_ms": 1798155900000
+    }
+  }
+}
