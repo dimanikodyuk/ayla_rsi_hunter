@@ -20,7 +20,7 @@ After=network-online.target
 [Service]
 Type=simple
 User=$USER_NAME
-WorkingDirectory="$ROOT"
+WorkingDirectory=$ROOT
 ExecStart="$PY" "$ROOT/app.py"
 Restart=on-failure
 RestartSec=15

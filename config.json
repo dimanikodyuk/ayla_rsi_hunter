@@ -1,7 +1,7 @@
 {
   "host": "0.0.0.0",
   "port": 8100,
-  "paper_capital": 100.0,
+  "paper_capital": 200.0,
   "leverage": 7,
   "margin_fraction": 0.1,
   "fee": 0.00055,

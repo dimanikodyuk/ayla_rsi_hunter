@@ -5,7 +5,7 @@ const COLORS={rsi_short:"#b8f27f",trend_short:"#7cb7ee",adaptive:"#f0bd69"};
 const STATUS={starting:"Запуск",waiting:"Очікування",warming:"Підготовка RSI/EMA",syncing:"Синхронізація",scanning:"Сканування активне",ready:"Оновлено",paused:"Пауза",catchup:"Відновлення історії",degraded:"Частково доступно",error:"Помилка даних",offline:"Офлайн",demo_running:"Демо: відтворення",demo_done:"Демо завершено",stopped:"Зупинено"};
 const SOURCE={live:"Поточна свічка",catchup:"Відтворення",demo:"Демо",backtest:"Бектест"};
 const REASON={stop:"Stop Loss",target:"Take Profit",liquidation:"Ліквідація",period_end:"Кінець тесту"};
-const TITLES={overview:["Огляд портфелів","Віртуальні ф’ючерсні рахунки · USDT perpetual"],market:["Ринок","Індикатори та стан шести монет"],trades:["Угоди","Журнал закритих paper-позицій"],backtest:["Бектест","Дослідницька перевірка на історії"],diagnostics:["Діагностика","API, база даних, сигнали та повідомлення"]};
+const TITLES={overview:["Огляд портфелів","Віртуальні ф’ючерсні рахунки · USDT perpetual"],market:["Ринок","Індикатори та стан шести монет"],paper:["Paper Trading","Віртуальні рахунки, PnL та історія угод"],trades:["Угоди","Журнал закритих paper-позицій"],backtest:["Бектест","Дослідницька перевірка на історії"],diagnostics:["Діагностика","API, база даних, сигнали та повідомлення"]};
 const escapeHtml=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=(v,d=2)=>typeof v==="number"&&Number.isFinite(v)?v.toLocaleString("uk-UA",{minimumFractionDigits:d,maximumFractionDigits:d}):"—";
 const signed=(v,d=2)=>typeof v==="number"&&Number.isFinite(v)?(v>0?"+":"")+fmt(v,d):"—";
@@ -13,7 +13,11 @@ const pct=v=>typeof v==="number"&&Number.isFinite(v)?fmt(v)+"%":"—";
 const signedPct=v=>typeof v==="number"&&Number.isFinite(v)?signed(v)+"%":"—";
 const color=v=>v>1e-9?"positive":v<-1e-9?"negative":"neutral-text";
 const price=v=>typeof v==="number"?fmt(v,v>=1000?2:v>=1?3:5):"—";
-const dt=t=>t?new Date(t).toLocaleString("uk-UA",{timeZone:"UTC",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}):"—";
+const KYIV="Europe/Kyiv";
+const clock=new Intl.DateTimeFormat("uk-UA",{timeZone:KYIV,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const axisClock=new Intl.DateTimeFormat("uk-UA",{timeZone:KYIV,day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const axisDay=new Intl.DateTimeFormat("uk-UA",{timeZone:KYIV,day:"2-digit",month:"2-digit"});
+const dt=t=>t?clock.format(t):"—";
 const side=v=>'<span class="side-label '+(v>0?"long":"short")+'">'+(v>0?"LONG":"SHORT")+"</span>";
 const strategy=v=>NAMES[v]||v;
 let current="overview",state=null,diag=null,tradeOffset=0,tradeTotal=0,backtest=null,backtestState="idle",historySeries=[],btSeries=[],busyStatus=false,busyBT=false,lastHistory=0;
@@ -47,7 +51,7 @@ function renderStatus(s){
   $("version").textContent="v"+s.version;
   $("side-status").textContent=STATUS[st]||st;setDot("side-dot",st);setDot("main-dot",st);
   $("scanner-status").textContent=STATUS[st]||st;
-  $("scan-detail").textContent=(scan.last_scan?"Оновлено: "+dt(scan.last_scan)+" UTC":"Ще не було циклу")+(scan.last_duration!=null?" · "+fmt(scan.last_duration,1)+" с":"")+(scan.last_error?" · "+scan.last_error:"");
+  $("scan-detail").textContent=(scan.last_scan?"Оновлено: "+dt(scan.last_scan)+" · Київ":"Ще не було циклу")+(scan.last_duration!=null?" · "+fmt(scan.last_duration,1)+" с":"")+(scan.last_error?" · "+scan.last_error:"");
   $("pause").textContent=scan.paused?"Відновити":"Пауза";$("pause").disabled=mode!=="live";$("scan").disabled=mode!=="live"||scan.paused||st==="scanning";
   $("risk-summary").textContent="x"+s.risk.leverage+" · "+fmt(s.risk.margin*100,0)+"% маржі · "+fmt(s.capital,0)+" USDT / стратегія";
   cards("strategy-cards",s.strategies);
@@ -58,9 +62,12 @@ function renderStatus(s){
   $("markets").innerHTML=s.symbols.map(sym=>{
     const x=bySym[sym]||{},q=scan.symbols[sym]||{},trend=x.trend===1?"Висхідний":x.trend===-1?"Низхідний":"—";
     const c=x.trend===1?"positive":x.trend===-1?"negative":"neutral-text";
-    return tr([safe(sym),price(x.price),x.rsi==null?"—":'<span class="'+(x.rsi>=70?"negative":x.rsi<=30?"positive":"")+'">'+fmt(x.rsi,1)+'</span>',price(x.ema4),'<span class="'+c+'">'+trend+'</span>',dt(x.cursor?x.cursor+900000:0),'<span title="'+safe(q.error||q.detail||"")+'">'+safe(STATUS[q.status]||q.status||"Очікування")+(q.pending?" ("+q.pending+")":"")+'</span>']);
+    return tr(['<button class="market-link" data-symbol="'+safe(sym)+'">'+safe(sym)+'</button>',price(x.price),x.rsi==null?"—":'<span class="'+(x.rsi>=70?"negative":x.rsi<=30?"positive":"")+'">'+fmt(x.rsi,1)+'</span>',price(x.ema4),'<span class="'+c+'">'+trend+'</span>',dt(x.cursor?x.cursor+900000:0),'<span title="'+safe(q.error||q.detail||"")+'">'+safe(STATUS[q.status]||q.status||"Очікування")+(q.pending?" ("+q.pending+")":"")+'</span>']);
   }).join("");
   $("account-rows").innerHTML=s.accounts.map(x=>tr([safe(strategy(x.strategy)),safe(x.symbol),fmt(x.equity),value(x.pnl),fmt(x.trades,0),pct(x.dd)])).join("");
+  if($("chart-symbol").options.length===0)for(const x of s.symbols){const o=document.createElement("option");o.value=x;o.textContent=x;$("chart-symbol").append(o);}
+  if(current==="market")renderSignal();
+  if(current==="paper")renderPaper(s);
   if($("trade-symbol").options.length===1)for(const x of s.symbols){const o=document.createElement("option");o.value=x;o.textContent=x;$("trade-symbol").append(o);}
 }
 function canvasChart(canvas,series,legend){
@@ -83,7 +90,7 @@ function canvasChart(canvas,series,legend){
   ctx.font="10px system-ui";ctx.fillStyle="#98a3b3";ctx.strokeStyle="#2b333d";ctx.lineWidth=1;
   for(let i=0;i<=4;i++){const y=top+i*h/4,v=ymax-i*(ymax-ymin)/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(width-right,y);ctx.stroke();ctx.textAlign="right";ctx.fillText(fmt(v,1),left-7,y+3);}
   const ticks=width<400?3:5;
-  for(let i=0;i<ticks;i++){const x=left+i*w/(ticks-1),t=xmin+i*(xmax-xmin)/(ticks-1);ctx.textAlign=i===0?"left":i===ticks-1?"right":"center";ctx.fillText(new Date(t).toISOString().slice(5,10),x,height-8);}
+  for(let i=0;i<ticks;i++){const x=left+i*w/(ticks-1),t=xmin+i*(xmax-xmin)/(ticks-1);ctx.textAlign=i===0?"left":i===ticks-1?"right":"center";ctx.fillText((xmax-xmin<3*86400000?axisClock:axisDay).format(t),x,height-8);}
   for(const s of valid){ctx.strokeStyle=COLORS[s.id];ctx.lineWidth=2;ctx.beginPath();let first=true;for(const [x,y] of s.points){if(!Number.isFinite(y)||!Number.isFinite(x))continue;first?ctx.moveTo(px(x),py(y)):ctx.lineTo(px(x),py(y));first=false;}ctx.stroke();if(s.points.length===1){ctx.fillStyle=COLORS[s.id];ctx.beginPath();ctx.arc(px(s.points[0][0]),py(s.points[0][1]),3,0,2*Math.PI);ctx.fill();}}
 }
 async function history(){
@@ -105,7 +112,7 @@ async function loadTrades(){
 async function loadDiag(){
   diag=await api("/api/diagnostics");
   const sc=diag.scanner;
-  const rows=[["Режим",diag.mode.toUpperCase()+" PAPER"],["Python",diag.python],["Стан",STATUS[sc.status]||sc.status],["Активний API",sc.endpoint||"—"],["Запити / помилки",sc.requests+" / "+sc.api_errors],["Оновлено UTC",dt(sc.last_scan)],["Час циклу",sc.last_duration==null?"—":fmt(sc.last_duration,2)+" с"],["Uptime",fmt(sc.uptime/60,1)+" хв"],["Розмір SQLite",fmt(diag.db_bytes/1048576,2)+" МБ"],["Цілісність БД",diag.integrity],["Угоди / сигнали",diag.counts.trades+" / "+diag.counts.signals],["Семпли капіталу",diag.counts.samples],["Остання помилка",sc.last_error||"—"]];
+  const rows=[["Режим",diag.mode.toUpperCase()+" PAPER"],["Python",diag.python],["Стан",STATUS[sc.status]||sc.status],["Активний API",sc.endpoint||"—"],["Запити / помилки",sc.requests+" / "+sc.api_errors],["Оновлено · Київ",dt(sc.last_scan)],["Час циклу",sc.last_duration==null?"—":fmt(sc.last_duration,2)+" с"],["Uptime",fmt(sc.uptime/60,1)+" хв"],["Розмір SQLite",fmt(diag.db_bytes/1048576,2)+" МБ"],["Цілісність БД",diag.integrity],["Угоди / сигнали",diag.counts.trades+" / "+diag.counts.signals],["Семпли капіталу",diag.counts.samples],["Остання помилка",sc.last_error||"—"]];
   $("diag-grid").innerHTML=rows.map(([k,v])=>'<div class="detail-cell"><span>'+safe(k)+'</span><strong>'+safe(v)+'</strong></div>').join("");
   $("diag-signals").innerHTML=diag.signals.map(x=>tr([dt(x.t),safe(strategy(x.strategy)),safe(x.symbol),side(x.side),fmt(x.rsi,1),safe(SOURCE[x.source]||x.source)])).join("");
   $("signals-empty").hidden=diag.signals.length>0;
@@ -139,6 +146,8 @@ async function refresh(force=false){
     renderStatus(await api("/api/status"));notice("");
     if(current==="overview"&&(force||Date.now()-lastHistory>30000))await history();
     if(current==="trades")await loadTrades();
+    if(current==="market"&&(force||Date.now()-lastChart>30000))await loadChart();
+    if(current==="paper"&&(force||Date.now()-lastPaper>30000))await loadPaper();
     if(current==="diagnostics"&&force)await loadDiag();
     if(current==="backtest"&&force)await pollBT();
   }catch(e){notice("З’єднання: "+e.message);}finally{busyStatus=false;}
@@ -150,6 +159,8 @@ async function navigate(tab){
   try{
    if(tab==="overview"){await history();}
    if(tab==="trades")await loadTrades();
+   if(tab==="market"){renderSignal();await loadChart();}
+   if(tab==="paper"){if(state)renderPaper(state);await loadPaper();}
    if(tab==="diagnostics")await loadDiag();
    if(tab==="backtest"){await pollBT();if(backtest)canvasChart($("bt-chart"),btSeries,$("bt-legend"));}
   }catch(e){notice(e.message);}
@@ -176,8 +187,135 @@ $("backtest-form").addEventListener("submit",async e=>{
 });
 window.addEventListener("resize",()=>{
   if(current==="overview"&&historySeries.length)canvasChart($("history-chart"),historySeries,$("history-legend"));
+  if(current==="market")drawMarket();
+  if(current==="paper"&&paperSeries.length)canvasChart($("paper-chart"),paperSeries,$("paper-legend"));
   if(current==="backtest"&&btSeries.length)canvasChart($("bt-chart"),btSeries,$("bt-legend"));
 });
+let chartRows=[],chartRequest=0,lastChart=0,hoverIndex=-1,paperSeries=[],lastPaper=0,paperRequest=0,resetting=false;
+const marketCanvas=$("market-chart");
+function renderSignal(){
+  const sym=$("chart-symbol").value;if(!state||!sym)return;
+  const m=state.markets.find(x=>x.symbol===sym),scanner=state.scanner;
+  $("signal-grid").innerHTML=Object.keys(NAMES).map(id=>{
+    if(!m||!m.ready)return '<article class="signal-card"><h3>'+NAMES[id]+'</h3><p class="muted">Очікуємо RSI та EMA200.</p></article>';
+    const short=m.prior_rsi!=null&&m.prior_rsi>=70&&m.rsi<70,long=m.prior_rsi!=null&&m.prior_rsi<=30&&m.rsi>30;
+    const filter=id!=="rsi_short",both=id==="adaptive";
+    const result=short&&(!filter||m.trend<0)?"SHORT":both&&long&&m.trend>0?"LONG":"";
+    const pos=state.positions.find(x=>x.strategy===id&&x.symbol===sym);
+    const account=state.accounts.find(x=>x.strategy===id&&x.symbol===sym);
+    let reason=pos?"Відкрита "+(pos.position.side>0?"LONG":"SHORT")+" позиція":result?"Перетин і фільтр виконано ("+result+")":short&&filter&&m.trend>=0?"SHORT заблоковано EMA200":both&&long&&m.trend<=0?"LONG заблоковано EMA200":m.rsi>=70?"RSI ≥ 70: чекаємо перетину вниз":both&&m.rsi<=30?"RSI ≤ 30: чекаємо перетину вгору":"Немає потрібного перетину RSI";
+    if(!pos&&account&&account.balance<=0.0001)reason="Недостатній віртуальний баланс";
+    if(scanner.paused)reason="Сканер на паузі · "+reason;
+    const trend=m.trend>0?"вище EMA200":m.trend<0?"нижче EMA200":"нейтральний";
+    return '<article class="signal-card"><h3>'+NAMES[id]+'</h3><p class="'+(pos||result?"positive":"warn-text")+'">'+safe(reason)+'</p><ul><li>RSI 1H: '+fmt(m.prior_rsi,2)+' → '+fmt(m.rsi,2)+'</li><li>SHORT: перетин 70 вниз · '+(short?"так":"ні")+'</li>'+(both?'<li>LONG: перетин 30 вгору · '+(long?"так":"ні")+'</li>':"")+'<li>Тренд 4H: '+(filter?trend:"не використовується")+'</li></ul></article>';
+  }).join("");
+  const end=m?Math.floor((m.cursor+900000)/3600000)*3600000:0;
+  $("signal-update").textContent=m&&m.ready?sym+" · остання підтверджена 1H: "+dt(end)+" · наступне закриття 1H: "+dt(end+3600000)+" · Київ. Умови оцінюються за закритою 1H, це не новий ордер.":"Очікування підтверджених індикаторів.";
+}
+async function loadChart(){
+  const sym=$("chart-symbol").value,interval=$("chart-interval").value;if(!sym)return;
+  const token=++chartRequest;
+  try{
+    const data=await api("/api/chart?"+new URLSearchParams({symbol:sym,interval,limit:"120"}));
+    if(token!==chartRequest)return;
+    chartRows=data.rows;hoverIndex=-1;lastChart=Date.now();
+    $("chart-empty").hidden=chartRows.length>0;marketCanvas.hidden=!chartRows.length;
+    const last=chartRows.at(-1),m=state?.markets.find(x=>x.symbol===sym);
+    $("chart-quote").innerHTML='<strong>'+safe(sym)+' '+price(m?.price??last?.c)+'</strong><span>RSI 1H: '+fmt(m?.rsi??last?.rsi,2)+'</span><span>EMA200 4H: '+price(m?.ema4??last?.ema)+'</span><span>Остання 15m: '+dt(m?m.cursor+900000:0)+'</span>';
+    $("chart-source").textContent=(data.mode==="demo"?"Історичне демо. ":data.mode==="offline"?"Офлайн: збережені дані. ":"Дані Bybit до останньої закритої свічки. Незакрита свічка не показується. ")+(chartRows.some(x=>x.reconstructed)?"Частина індикаторів до оновлення v1.1 відновлена з історії, тому можливі невеликі відмінності. ":"")+"RSI та EMA показані станом на кінець обраної свічки.";
+    $("chart-hover").textContent="Наведи на свічку або торкнись її, щоб побачити OHLC та індикатори.";
+    drawMarket();
+  }catch(e){if(token===chartRequest){$("chart-source").textContent="Не вдалося оновити графік: "+e.message;lastChart=Date.now();}}
+}
+function drawMarket(){
+  const rows=chartRows,W=marketCanvas.clientWidth,H=marketCanvas.clientHeight;
+  if(!rows.length||W<100||H<150)return;
+  const ctx=marketCanvas.getContext("2d"),d=Math.min(2,window.devicePixelRatio||1);
+  marketCanvas.width=Math.round(W*d);marketCanvas.height=Math.round(H*d);ctx.setTransform(d,0,0,d,0,0);
+  const L=W<500?48:62,R=12,T=14,B=28,sep=23,rsiH=Math.max(80,H*.25),priceBottom=H-B-rsiH-sep,rsiTop=priceBottom+sep,rsiBottom=H-B,w=W-L-R,n=rows.length;
+  const valid=rows.flatMap(x=>[x.l,x.h,...(x.ema==null?[]:[x.ema])]);
+  let min=Math.min(...valid),max=Math.max(...valid);const pad=Math.max((max-min)*.06,max*.0005);min-=pad;max+=pad;
+  const px=i=>L+(i+.5)*w/n,py=y=>T+(max-y)/(max-min)*(priceBottom-T),ry=y=>rsiBottom-y/100*rsiH;
+  const line=(x1,y1,x2,y2,c)=>{ctx.strokeStyle=c;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();};
+  ctx.font="10px system-ui";ctx.fillStyle="#98a3b3";ctx.textAlign="right";
+  for(let i=0;i<=4;i++){const v=max-(max-min)*i/4,y=py(v);line(L,y,W-R,y,"#2b333d");ctx.fillText(price(v),L-5,y+3);}
+  ctx.fillStyle="#ef7d8213";ctx.fillRect(L,ry(100),w,ry(70)-ry(100));ctx.fillStyle="#72cf9b13";ctx.fillRect(L,ry(30),w,ry(0)-ry(30));
+  for(const y of [0,30,50,70,100]){line(L,ry(y),W-R,ry(y),y===30?"#52765f":y===70?"#81505c":"#2b333d");ctx.fillStyle="#98a3b3";ctx.fillText(String(y),L-5,ry(y)+3);}
+  const body=Math.max(1,Math.min(14,w/n*.65));
+  rows.forEach((b,i)=>{
+    const c=b.c>=b.o?"#72cf9b":"#ef7d82",x=px(i);
+    line(x,py(b.h),x,py(b.l),c);ctx.fillStyle=c;
+    ctx.fillRect(x-body/2,Math.min(py(b.o),py(b.c)),body,Math.max(1,Math.abs(py(b.o)-py(b.c))));
+  });
+  function overlay(key,map,c){ctx.strokeStyle=c;ctx.lineWidth=1.6;ctx.beginPath();let prev=false;rows.forEach((r,i)=>{if(r[key]==null){prev=false;return;}const x=px(i),y=map(r[key]);if(prev)ctx.lineTo(x,y);else ctx.moveTo(x,y);prev=true;});ctx.stroke();}
+  overlay("ema",py,"#f0bd69");overlay("rsi",ry,"#7cb7ee");
+  const ticks=W<480?3:5;
+  for(let i=0;i<ticks;i++){const idx=Math.round((n-1)*i/(ticks-1));ctx.fillStyle="#98a3b3";ctx.textAlign=i===0?"left":i===ticks-1?"right":"center";ctx.fillText(axisClock.format(rows[idx].t),i===0?L:i===ticks-1?W-R:px(idx),H-7);}
+  if(hoverIndex>=0&&hoverIndex<n){const x=px(hoverIndex);line(x,T,x,rsiBottom,"#b5bdca");ctx.beginPath();ctx.arc(x,py(rows[hoverIndex].c),3,0,Math.PI*2);ctx.fillStyle="#e9eef4";ctx.fill();}
+  drawMarket.bounds={L,w,n};
+}
+function marketHover(e){
+  const b=drawMarket.bounds;if(!b||!chartRows.length)return;
+  const x=e.clientX-marketCanvas.getBoundingClientRect().left;hoverIndex=Math.max(0,Math.min(b.n-1,Math.floor((x-b.L)/b.w*b.n)));
+  const r=chartRows[hoverIndex];if(!r)return;
+  const end=r.t+({"15m":900000,"1h":3600000,"4h":14400000}[$("chart-interval").value]);
+  $("chart-hover").textContent=dt(r.t)+" → "+dt(end)+" · O "+price(r.o)+" · H "+price(r.h)+" · L "+price(r.l)+" · C "+price(r.c)+" · RSI "+fmt(r.rsi,2)+" · EMA "+price(r.ema)+(r.reconstructed?" · відновлено":"");
+  drawMarket();
+}
+marketCanvas.addEventListener("pointermove",marketHover);
+marketCanvas.addEventListener("pointerdown",marketHover);
+marketCanvas.addEventListener("pointerleave",()=>{hoverIndex=-1;drawMarket();});
+function changeChart(){chartRows=[];hoverIndex=-1;marketCanvas.hidden=true;$("chart-empty").hidden=false;renderSignal();loadChart();}
+["chart-symbol","chart-interval"].forEach(id=>$(id).addEventListener("change",changeChart));
+$("markets").addEventListener("click",e=>{const b=e.target.closest("button[data-symbol]");if(b){$("chart-symbol").value=b.dataset.symbol;changeChart();$("market-chart").scrollIntoView({block:"nearest",behavior:"smooth"});}});
+function renderPaper(s){
+  const selected=$("paper-strategy").value;
+  $("paper-session").textContent=fmt(s.capital,2)+" USDT / стратегія · "+(s.paper_started?"Старт: "+dt(s.paper_started)+" · Київ":"Попередній рахунок (точний час старту не збережено)")+(s.mode==="demo"?" · Історичне демо":"");
+  $("paper-reset-note").textContent="Три незалежні портфелі для порівняння, не спільний депозит. Скидання повертає кожен до "+fmt(s.reset_capital,2)+" USDT; угоди, позиції та графіки PnL очищаються після резервної копії. Бектест зберігається.";
+  $("paper-reset").disabled=resetting||s.mode==="demo";
+  $("paper-cards").innerHTML=s.strategies.filter(x=>!selected||x.id===selected).map(x=>{
+    const metrics=[["Баланс",fmt(x.balance)],["Закритий PnL",signed(x.closed_pnl)],["Відкритий PnL¹",signed(x.open_pnl)],["Комісії",fmt(x.fees,4)],["Funding",signed(x.funding,4)],["Маржа",fmt(x.margin_used,2)],["Угоди",fmt(x.trades,0)],["Win Rate",pct(x.winrate)],["Profit Factor",fmt(x.pf)],["Max DD монети",pct(x.max_coin_dd)]];
+    return '<article class="panel strategy-card paper-card"><div class="strategy-title"><h3>'+safe(x.name)+'</h3><span class="pill neutral">USDT</span></div><div class="metric">'+fmt(x.equity)+'</div><div class="metric-caption">Equity · '+fmt(x.initial)+' старт</div><div class="metric '+color(x.pnl)+'">'+signed(x.pnl)+' <small>USDT</small></div><div class="metric-caption">Чистий PnL · '+signedPct(x.return_pct)+'</div><div class="mini-grid">'+metrics.map(([a,b])=>'<div><span>'+a+'</span><strong>'+safe(b)+'</strong></div>').join("")+'</div><p class="footnote">¹ Відкритий PnL включає витрати поточних позицій.</p></article>';
+  }).join("");
+  const pos=s.positions.filter(x=>!selected||x.strategy===selected);$("paper-open-n").textContent=pos.length;
+  $("paper-positions").innerHTML=pos.map(x=>tr([safe(strategy(x.strategy)),safe(x.symbol),dt(x.position.t),side(x.position.side),price(x.position.entry),fmt(x.position.margin),price(x.position.sl)+" / "+price(x.position.tp),value(x.unrealized)])).join("");
+  $("paper-pos-empty").hidden=pos.length>0;
+}
+async function loadPaper(){
+  if(!state)return;const token=++paperRequest,selected=$("paper-strategy").value,metric=$("paper-metric").value,days=Number($("paper-days").value);
+  const q=new URLSearchParams({limit:"20"});if(selected)q.set("strategy",selected);
+  const [rows,log]=await Promise.all([api("/api/history?days="+days),api("/api/trades?"+q)]);
+  if(token!==paperRequest||resetting)return;
+  const strategies=state.strategies.filter(x=>!selected||x.id===selected);
+  paperSeries=strategies.map(s=>{
+    const f=equity=>metric==="pnl"?equity-s.initial:metric==="pct"?100*(equity/s.initial-1):equity;
+    const points=rows.filter(x=>x.strategy===s.id).map(x=>[x.t,f(x.equity)]);
+    // New session baseline is real recorded metadata, not an invented historical price.
+    const started=state.paper_started;
+    if(started&&state.mode!=="demo"&&(!points.length||started<points[0][0])&&started>=Date.now()-days*86400000)points.unshift([started,f(s.initial)]);
+    return {id:s.id,points};
+  });
+  $("paper-chart-title").textContent=metric==="equity"?"Динаміка equity, USDT":metric==="pnl"?"Чистий PnL, USDT":"Дохідність, %";
+  const has=paperSeries.some(s=>s.points.length);$("paper-chart").hidden=!has;$("paper-empty").hidden=has;
+  if(has)canvasChart($("paper-chart"),paperSeries,$("paper-legend"));else $("paper-legend").innerHTML="";
+  $("paper-trades").innerHTML=log.rows.map(x=>tr([dt(x.exit_t),safe(strategy(x.strategy)),safe(x.symbol),side(x.side),safe(REASON[x.reason]||x.reason),value(x.pnl,v=>signed(v,4))])).join("");
+  $("paper-trade-empty").hidden=log.rows.length>0;lastPaper=Date.now();
+}
+["paper-strategy","paper-metric","paper-days"].forEach(id=>$(id).addEventListener("change",()=>{if(state)renderPaper(state);loadPaper().catch(e=>notice(e.message));}));
+$("paper-all-trades").addEventListener("click",()=>navigate("trades"));
+$("paper-reset").addEventListener("click",async()=>{
+  if(!state||resetting)return;
+  if(!window.confirm("Скинути всі paper-портфелі до "+fmt(state.reset_capital,2)+" USDT кожен? Угоди, відкриті позиції та PnL буде очищено. Перед скиданням буде створено резервну копію БД."))return;
+  resetting=true;++paperRequest;$("paper-reset").disabled=true;$("paper-reset-result").textContent="Створюємо резервну копію та скидаємо…";
+  try{
+    const x=await api("/api/paper/reset",{confirm:"RESET PAPER"});
+    $("paper-reset-result").textContent="Скинуто · "+dt(x.started)+" · Резервна копія: data/paper_backups/"+x.backup;
+    tradeOffset=0;lastHistory=0;lastPaper=0;chartRows=[];lastChart=0;resetting=false;
+    renderStatus(await api("/api/status"));await loadPaper();
+  }catch(e){$("paper-reset-result").textContent="Помилка: "+e.message;}
+  finally{resetting=false;if(state)renderPaper(state);}
+});
+
 setInterval(()=>refresh(false),10000);
 setInterval(()=>{if(backtestState==="running")pollBT();},1500);
 refresh(true);

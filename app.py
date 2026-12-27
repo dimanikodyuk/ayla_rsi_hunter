@@ -30,13 +30,13 @@ class Application:
     def __init__(self,config,db,mode):
         self.config=config;self.mode=mode
         self.risk=Risk(float(config["leverage"]),float(config["margin_fraction"]),float(config["fee"]),float(config["slippage"]),float(config["maintenance_margin"])).validate()
-        self.store=Store(db,config["symbols"],float(config["paper_capital"]),asdict(self.risk))
+        self.store=Store(db,config["symbols"],float(config["paper_capital"]),asdict(self.risk),keep_existing_capital=True)
         self.market=Bybit(config["bybit_endpoints"])
         self.scanner=Scanner(self.store,self.market,config,self.risk,ROOT/"archive",mode)
         self.backtest=BacktestJob(ROOT/"archive",self.store)
         self.archive=manifest(ROOT/"archive")
     def status(self):
-        return {"version":__version__,"paper_only":True,"mode":self.mode,"risk":asdict(self.risk),"capital":self.config["paper_capital"],
+        return {"version":__version__,"paper_only":True,"mode":self.mode,"risk":asdict(self.risk),"reset_capital":self.config["paper_capital"],
                 "symbols":self.config["symbols"],"scanner":self.scanner.snapshot(),**self.store.state()}
     def diagnostics(self):
         return {"version":__version__,"python":sys.version.split()[0],"platform":sys.platform,"mode":self.mode,
@@ -44,7 +44,7 @@ class Application:
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        server_version="AylaRSI/1.0"
+        server_version="AylaRSI/1.1"
         def log_message(self,fmt,*args):
             if self.path.startswith("/api") and " 200 " in fmt%args:return
             super().log_message(fmt,*args)
@@ -65,6 +65,11 @@ def handler(app):
                 u=urlsplit(self.path);q=parse_qs(u.query);path=u.path
                 if path=="/api/status":return self.respond(app.status())
                 if path=="/api/history":return self.respond(app.store.history(max(1,min(180,int(q.get("days",["30"])[0])))))
+                if path=="/api/chart":
+                    sym=q.get("symbol",["BTCUSDT"])[0];interval=q.get("interval",["1h"])[0]
+                    if sym not in app.config["symbols"] or interval not in ("15m","1h","4h"):raise ValueError("Невідома монета або інтервал")
+                    limit=max(20,min(300,int(q.get("limit",["120"])[0])))
+                    return self.respond({"symbol":sym,"interval":interval,"rows":app.store.chart(sym,interval,limit),"mode":app.mode})
                 if path=="/api/trades":
                     st=q.get("strategy",[None])[0];sym=q.get("symbol",[None])[0]
                     if st and st not in STRATEGIES:raise ValueError("Невідома стратегія")
@@ -97,6 +102,9 @@ def handler(app):
                 payload=json.loads(self.rfile.read(n) or b"{}")
                 if self.path=="/api/control":
                     app.scanner.control(payload.get("action"));return self.respond({"ok":True})
+                if self.path=="/api/paper/reset":
+                    if payload.get("confirm")!="RESET PAPER":raise ValueError("Потрібне підтвердження скидання")
+                    return self.respond(app.scanner.reset_paper(float(app.config["paper_capital"])))
                 if self.path=="/api/backtest":
                     app.backtest.start(payload);return self.respond({"ok":True},202)
                 return self.respond({"error":"Не знайдено"},404)

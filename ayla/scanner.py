@@ -6,6 +6,7 @@ from .engine import STEP,HOUR,FOUR,STRATEGIES,new_indicators,signal,feed,step
 class Scanner:
     def __init__(self,store,market,config,risk,archive_root,mode="live"):
         self.store=store;self.market=market;self.cfg=config;self.risk=risk;self.archive_root=archive_root;self.mode=mode
+        self.cycle_lock=threading.Lock();self.chart_attempts={}
         self.lock=threading.RLock();self.stop_event=threading.Event();self.wake=threading.Event()
         self.paused=bool(store.meta("paused",False)) if mode=="live" else False
         self.thread=None;self.status="paused" if self.paused else ("offline" if mode=="offline" else "starting")
@@ -30,6 +31,35 @@ class Scanner:
             if self.paused:raise ValueError("Спочатку відновіть сканування")
         else:raise ValueError("Невідома дія")
         self.wake.set()
+    def reset_paper(self,capital):
+        if self.mode=="demo":raise ValueError("Скидання доступне лише для основного paper-рахунку")
+        if not self.cycle_lock.acquire(blocking=False):raise RuntimeError("Триває цикл сканування. Спробуйте ще раз за кілька секунд.")
+        try:
+            result=self.store.reset_paper(capital)
+            with self.lock:
+                self.symbol_state={s:{"status":"waiting"} for s in self.store.symbols}
+                self.status="paused" if self.paused else ("offline" if self.mode=="offline" else "starting")
+                self.last_error=None;self.chart_attempts.clear();self.error_cache.clear()
+            self.wake.set()
+            return result
+        finally:self.cycle_lock.release()
+    @staticmethod
+    def chart_row(b,ind,reconstructed=False):
+        return (b.t,b.o,b.h,b.l,b.c,ind["h1"]["rsi"],ind["h4"]["ema"],int(reconstructed))
+    def _seed_chart(self,sym,row):
+        # A one-time migration for old v1.0 DBs. Never modify trading state.
+        if self.store.has_chart(sym):return
+        now=time.monotonic()
+        if now-self.chart_attempts.get(sym,-1e9)<300:return
+        self.chart_attempts[sym]=now
+        end=row["cursor"]+STEP;start=end//FOUR*FOUR-self.cfg["warmup_4h_bars"]*FOUR
+        bars=self.market.bars(sym,start,end,warmup=True)
+        ind=new_indicators();points=[]
+        for b in bars:
+            feed(ind,b)
+            if b.t>=end-14*86400000:
+                points.append(self.chart_row(b,row["indicator"] if b.t==row["cursor"] else ind,b.t!=row["cursor"]))
+        self.store.seed_chart(sym,row["cursor"],points)
     def snapshot(self):
         with self.lock:
             return dict(mode=self.mode,status=self.status,paused=self.paused,scan_count=self.scan_count,
@@ -41,7 +71,7 @@ class Scanner:
         with self.lock:self.symbol_state[sym]={"status":status,**kw}
     def _process(self,symbol,row,accounts,bars,target,source_override=None):
         if not bars:return
-        ind=row["indicator"];expected=row["cursor"];trades=[];signals=[];samples=[]
+        ind=row["indicator"];expected=row["cursor"];trades=[];signals=[];samples=[];candles=[]
         price=row["price"];mark=row["mark"];cursor=expected
         for b in bars:
             if self.stop_event.is_set():break
@@ -52,21 +82,24 @@ class Scanner:
                 closed,opened=step(accounts[s],s,symbol,b,sig,self.risk,source)
                 trades.extend(closed);signals.extend(opened)
             feed(ind,b);cursor=b.t;price=b.c;mark=b.mc
+            candles.append(self.chart_row(b,ind))
             if (b.t+STEP)%HOUR==0:
                 for s,a in accounts.items():samples.append((s,symbol,b.t+STEP,a["equity"]))
         if cursor>expected:
-            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples)
+            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles)
         return cursor
     def _warmup(self,sym,target,accounts):
         self.mark(sym,"warming",detail="Завантаження історії RSI/EMA200")
         start=target//FOUR*FOUR-self.cfg["warmup_4h_bars"]*FOUR
         bars=self.market.bars(sym,start,target,warmup=True)
         if not bars or len(bars)!=(target-start)//STEP:raise ValueError("Неповний warm-up")
-        ind=new_indicators()
-        for b in bars:feed(ind,b)
+        ind=new_indicators();candles=[]
+        for b in bars:
+            feed(ind,b)
+            if b.t>=target-14*86400000:candles.append(self.chart_row(b,ind))
         if ind["h4"]["ema"] is None:raise ValueError("Недостатньо 4H свічок EMA200")
         if not self.stop_event.is_set():
-            last=bars[-1];self.store.commit(sym,None,last.t,ind,last.c,last.mc,accounts,[],[],[])
+            last=bars[-1];self.store.commit(sym,None,last.t,ind,last.c,last.mc,accounts,[],[],[],candles)
             self.store.event("info",f"{sym}: warm-up {len(bars)} свічок. Paper стартує з наступної закритої свічки.")
         self.mark(sym,"ready",cursor=target-STEP,pending=0)
     def _symbol(self,sym,target):
@@ -74,6 +107,8 @@ class Scanner:
             row,a=self.store.read_symbol(sym)
             if row is None:
                 self._warmup(sym,target,a);return
+            try:self._seed_chart(sym,row)
+            except Exception as e:self.store.event("warn",f"{sym}: історія графіка: {str(e)[:250]}")
             start=row["cursor"]+STEP
             if start>=target:
                 self.mark(sym,"ready",cursor=row["cursor"],pending=0);return
@@ -100,6 +135,7 @@ class Scanner:
             if self.paused:
                 with self.lock:self.status="paused"
                 self.wake.wait(2);self.wake.clear();continue
+            self.cycle_lock.acquire()
             t0=time.monotonic()
             with self.lock:self.status="scanning";self.last_error=None
             try:
@@ -121,6 +157,7 @@ class Scanner:
                 except Exception:pass
             finally:
                 with self.lock:self.last_scan=int(time.time()*1000);self.last_duration=round(time.monotonic()-t0,3);self.scan_count+=1
+                self.cycle_lock.release()
             delay=3 if self.status=="catchup" else self.cfg["scan_seconds"]
             self.wake.wait(delay);self.wake.clear()
         with self.lock:self.status="stopped"

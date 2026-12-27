@@ -1,12 +1,12 @@
-import sqlite3,json,time
+import sqlite3,json,time,uuid
 from pathlib import Path
-from .engine import STRATEGIES,make_account,summarize
+from .engine import STRATEGIES,make_account,summarize,STEP,HOUR,FOUR
 
 def dump(value):return json.dumps(value,separators=(",",":"),ensure_ascii=False,allow_nan=False)
 def load(value):return json.loads(value)
 
 class Store:
-    def __init__(self,path,symbols,capital,risk_profile):
+    def __init__(self,path,symbols,capital,risk_profile,keep_existing_capital=False):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
         self.symbols=list(symbols);self.capital=float(capital)
         cfg={"symbols":self.symbols,"capital":capital,"risk":risk_profile,"strategies":STRATEGIES}
@@ -22,13 +22,19 @@ class Store:
               CREATE INDEX IF NOT EXISTS signals_time ON signals(t DESC);
               CREATE TABLE IF NOT EXISTS samples(strategy TEXT NOT NULL,symbol TEXT NOT NULL,t INTEGER NOT NULL,equity REAL NOT NULL,PRIMARY KEY(strategy,symbol,t));
               CREATE INDEX IF NOT EXISTS sample_time ON samples(t);
+              CREATE TABLE IF NOT EXISTS candles(symbol TEXT NOT NULL,t INTEGER NOT NULL,o REAL NOT NULL,h REAL NOT NULL,l REAL NOT NULL,c REAL NOT NULL,rsi REAL,ema REAL,reconstructed INTEGER NOT NULL,PRIMARY KEY(symbol,t));
               CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,level TEXT NOT NULL,message TEXT NOT NULL);
             """)
             row=c.execute("SELECT v FROM meta WHERE k='config'").fetchone()
             if row and load(row[0])!=cfg:
-                raise RuntimeError("Налаштування paper-рахунку змінились. Зупиніть програму і використайте нову БД (або перейменуйте data/paper.sqlite3 разом з WAL/SHM після чистої зупинки). Старі результати не змішуються.")
+                old=load(row[0])
+                if keep_existing_capital and {**old,"capital":capital}==cfg:
+                    cfg=old;capital=float(old["capital"]);self.capital=capital
+                else:
+                    raise RuntimeError("Налаштування paper-рахунку змінились. Зупиніть програму і використайте нову БД (або перейменуйте data/paper.sqlite3 разом з WAL/SHM після чистої зупинки). Старі результати не змішуються.")
             if not row:
                 c.execute("INSERT INTO meta VALUES('config',?)",(dump(cfg),))
+                c.execute("INSERT INTO meta VALUES('paper_started',?)",(dump(int(time.time()*1000)),))
             for s in STRATEGIES:
                 for p in self.symbols:
                     c.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)",(s,p,dump(make_account(capital/len(self.symbols)))))
@@ -47,7 +53,7 @@ class Store:
             row=c.execute("SELECT * FROM market WHERE symbol=?",(symbol,)).fetchone()
             a={r["strategy"]:load(r["state"]) for r in c.execute("SELECT strategy,state FROM accounts WHERE symbol=?",(symbol,))}
         return (None if row is None else {**dict(row),"indicator":load(row["indicator"])}),a
-    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples):
+    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles=()):
         # Single transaction: persist cursor, accounts, trade journal, samples together.
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -66,6 +72,55 @@ class Store:
             for x in signals:
                 c.execute("INSERT INTO signals(strategy,symbol,t,data) VALUES(?,?,?,?)",(x["strategy"],symbol,x["t"],dump(x)))
             if samples:c.executemany("INSERT INTO samples VALUES(?,?,?,?)",samples)
+            self._write_candles(c,symbol,cursor,candles)
+    def _write_candles(self,c,symbol,cursor,rows):
+        if rows:
+            c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)",((symbol,*r) for r in rows))
+            c.execute("DELETE FROM candles WHERE symbol=? AND t<?",(symbol,cursor-14*86400000))
+    def has_chart(self,symbol):
+        with self.connect() as c:return c.execute("SELECT 1 FROM candles WHERE symbol=? LIMIT 1",(symbol,)).fetchone() is not None
+    def seed_chart(self,symbol,cursor,rows):
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            got=c.execute("SELECT cursor FROM market WHERE symbol=?",(symbol,)).fetchone()
+            if got is None or got[0]!=cursor:raise RuntimeError("Курсор змінився")
+            self._write_candles(c,symbol,cursor,rows)
+    def chart(self,symbol,interval,limit):
+        # All timestamps denote candle open; indicators belong to its close.
+        step={"15m":STEP,"1h":HOUR,"4h":FOUR}[interval]
+        n=step//STEP
+        with self.connect() as c:
+            rows=[dict(r) for r in c.execute("SELECT t,o,h,l,c,rsi,ema,reconstructed FROM candles WHERE symbol=? ORDER BY t DESC LIMIT ?",(symbol,(limit+2)*n,))]
+        groups={}
+        for r in reversed(rows):groups.setdefault(r["t"]//step*step,[]).append(r)
+        result=[]
+        for t,g in groups.items():
+            if len(g)!=n or any(r["t"]!=t+i*STEP for i,r in enumerate(g)):continue
+            result.append(dict(t=t,o=g[0]["o"],h=max(r["h"] for r in g),l=min(r["l"] for r in g),c=g[-1]["c"],
+                               rsi=g[-1]["rsi"],ema=g[-1]["ema"],reconstructed=any(r["reconstructed"] for r in g)))
+        return result[-limit:]
+    def reset_paper(self,capital):
+        # Called while the scanner cycle is excluded. Online SQLite backup includes WAL.
+        now=int(time.time()*1000)
+        folder=self.path.parent/"paper_backups";folder.mkdir(exist_ok=True)
+        backup=folder/(self.path.stem+"-"+str(now)+"-"+uuid.uuid4().hex[:8]+".sqlite3")
+        try:
+            with self.connect() as src, sqlite3.connect(backup) as dst:src.backup(dst)
+        except Exception:
+            backup.unlink(missing_ok=True);raise
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            cfg=load(c.execute("SELECT v FROM meta WHERE k='config'").fetchone()[0])
+            cfg["capital"]=capital
+            for table in ("trades","signals","samples","market","accounts"):
+                c.execute("DELETE FROM "+table)
+            for st in STRATEGIES:
+                for sym in self.symbols:c.execute("INSERT INTO accounts VALUES(?,?,?)",(st,sym,dump(make_account(capital/len(self.symbols)))))
+            for k,v in (("config",cfg),("paper_started",now),("last_paper_backup",backup.name)):
+                c.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",(k,dump(v)))
+            c.execute("INSERT INTO events(t,level,message) VALUES(?,?,?)",(now,"info",f"Paper скинуто: {capital:g} USDT / стратегія. Копія: {backup.name}"))
+        self.capital=float(capital)
+        return {"capital":capital,"started":now,"backup":backup.name}
     def event(self,level,message):
         with self.connect() as c:
             c.execute("INSERT INTO events(t,level,message) VALUES(?,?,?)",(int(time.time()*1000),level,str(message)[:1200]))
@@ -77,6 +132,8 @@ class Store:
             c.execute("DELETE FROM signals WHERE t<?",(cutoff,))
     def state(self):
         with self.connect() as c:
+            c.execute("BEGIN")
+            meta={r["k"]:load(r["v"]) for r in c.execute("SELECT k,v FROM meta WHERE k IN ('paper_started','last_paper_backup','config')")}
             ac=[{**load(r["state"]),"strategy":r["strategy"],"symbol":r["symbol"]} for r in c.execute("SELECT * FROM accounts ORDER BY strategy,symbol")]
             markets=[]
             for r in c.execute("SELECT * FROM market ORDER BY symbol"):
@@ -86,12 +143,15 @@ class Store:
                                     rsi=h1["rsi"],prior_rsi=h1["prior_rsi"],ema4=h4["ema"],close4=h4["close"],trend=trend,ready=h4["ema"] is not None and h1["rsi"] is not None))
         grouped=[]
         for ident,spec in STRATEGIES.items():
-            q=[a for a in ac if a["strategy"]==ident];grouped.append({"id":ident,**spec,**summarize(q)})
+            q=[a for a in ac if a["strategy"]==ident]
+            summary=summarize(q);closed=sum(a["gp"]-a["gl"] for a in q)
+            grouped.append({"id":ident,**spec,**summary,"closed_pnl":closed,"open_pnl":summary["pnl"]-closed,
+                            "margin_used":sum(a["position"]["margin"] for a in q if a["position"])})
         positions=[]
         for a in ac:
             p=a["position"]
             if p:positions.append(dict(strategy=a["strategy"],symbol=a["symbol"],equity=a["equity"],balance=a["balance"],unrealized=a["equity"]-a["balance"],position=p))
-        return {"strategies":grouped,"markets":markets,"positions":positions,"accounts":[dict(strategy=a["strategy"],symbol=a["symbol"],balance=a["balance"],equity=a["equity"],pnl=a["equity"]-a["initial"],trades=a["trades"],dd=100*a["dd"]) for a in ac]}
+        return {"strategies":grouped,"markets":markets,"positions":positions,"capital":float(meta["config"]["capital"]),"paper_started":meta.get("paper_started"),"paper_backup":meta.get("last_paper_backup"),"accounts":[dict(strategy=a["strategy"],symbol=a["symbol"],balance=a["balance"],equity=a["equity"],pnl=a["equity"]-a["initial"],trades=a["trades"],dd=100*a["dd"]) for a in ac]}
     def trades(self,strategy=None,symbol=None,limit=100,offset=0):
         where=[];args=[]
         if strategy:where.append("strategy=?");args.append(strategy)
