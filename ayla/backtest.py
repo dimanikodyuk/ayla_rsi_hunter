@@ -3,7 +3,7 @@ from datetime import date,datetime,timezone,timedelta
 from pathlib import Path
 import threading,time,traceback
 from . import archive
-from .engine import STEP,STRATEGIES,Risk,make_account,new_indicators,signal,feed,step,summarize,SYMBOLS
+from .engine import STEP,STRATEGIES,BASE_STRATEGIES,Risk,make_account,new_indicators,signal,feed,step,summarize,SYMBOLS
 
 DAY=86400000
 def ms(d):return int(datetime.combine(d,datetime.min.time(),tzinfo=timezone.utc).timestamp()*1000)
@@ -60,7 +60,7 @@ def run(root,payload,progress=lambda x:None):
                     prev_month_equity=last_value
                 last_month=mon;last_value=eq
         if last_month:monthly.append(dict(month=last_month,equity=round(last_value,6),return_pct=100*(last_value/prev_month_equity-1)))
-        out.append({"id":s,"name":STRATEGIES[s]["name"],**summary,"portfolio_dd":100*dd,"daily":daily,"monthly":monthly,
+        out.append({"id":s,**STRATEGIES[s],**summary,"portfolio_dd":100*dd,"daily":daily,"monthly":monthly,
                     "per_coin":[{"symbol":sym,**summarize([ac])} for sym,ac in a.items()]})
     return dict(start=begin.isoformat(),end=end.isoformat(),capital=capital,leverage=risk.leverage,margin=risk.margin,
                 fee=risk.fee,slippage=risk.slip,coins=syms,results=out,bar_minutes=15,forced_end=True)

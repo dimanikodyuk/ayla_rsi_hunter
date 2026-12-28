@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 from ayla import __version__
-from ayla.engine import Risk,SYMBOLS,STRATEGIES
+from ayla.engine import Risk,SYMBOLS,STRATEGIES,BASE_STRATEGIES
 from ayla.market import Bybit
 from ayla.store import Store
 from ayla.scanner import Scanner
@@ -30,21 +30,21 @@ class Application:
     def __init__(self,config,db,mode):
         self.config=config;self.mode=mode
         self.risk=Risk(float(config["leverage"]),float(config["margin_fraction"]),float(config["fee"]),float(config["slippage"]),float(config["maintenance_margin"])).validate()
-        self.store=Store(db,config["symbols"],float(config["paper_capital"]),asdict(self.risk),keep_existing_capital=True)
+        self.store=Store(db,config["symbols"],float(config["paper_capital"]),asdict(self.risk),keep_existing_capital=True,historical=mode=="demo")
         self.market=Bybit(config["bybit_endpoints"])
         self.scanner=Scanner(self.store,self.market,config,self.risk,ROOT/"archive",mode)
         self.backtest=BacktestJob(ROOT/"archive",self.store)
         self.archive=manifest(ROOT/"archive")
     def status(self):
         return {"version":__version__,"paper_only":True,"mode":self.mode,"risk":asdict(self.risk),"reset_capital":self.config["paper_capital"],
-                "symbols":self.config["symbols"],"scanner":self.scanner.snapshot(),**self.store.state()}
+                "symbols":self.config["symbols"],"scanner":self.scanner.snapshot(),"entry_diagnostics":self.store.entry_diagnostics(),**self.store.state()}
     def diagnostics(self):
         return {"version":__version__,"python":sys.version.split()[0],"platform":sys.platform,"mode":self.mode,
                 "scanner":self.scanner.snapshot(),"risk":asdict(self.risk),"archive":self.archive,**self.store.diagnostics()}
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        server_version="AylaRSI/1.1"
+        server_version="AylaRSI/1.2"
         def log_message(self,fmt,*args):
             if self.path.startswith("/api") and " 200 " in fmt%args:return
             super().log_message(fmt,*args)
@@ -71,11 +71,12 @@ def handler(app):
                     limit=max(20,min(300,int(q.get("limit",["120"])[0])))
                     return self.respond({"symbol":sym,"interval":interval,"rows":app.store.chart(sym,interval,limit),"mode":app.mode})
                 if path=="/api/trades":
-                    st=q.get("strategy",[None])[0];sym=q.get("symbol",[None])[0]
+                    st=q.get("strategy",[None])[0];sym=q.get("symbol",[None])[0];family=q.get("family",[None])[0]
                     if st and st not in STRATEGIES:raise ValueError("Невідома стратегія")
+                    if family and family not in BASE_STRATEGIES:raise ValueError("Невідома родина стратегій")
                     if sym and sym not in app.config["symbols"]:raise ValueError("Невідома монета")
                     limit=max(1,min(200,int(q.get("limit",["50"])[0])));offset=max(0,int(q.get("offset",["0"])[0]))
-                    return self.respond(app.store.trades(st,sym,limit,offset))
+                    return self.respond(app.store.trades(st,sym,limit,offset,family))
                 if path=="/api/trades.csv":
                     rows=app.store.trades(limit=10000)["rows"];out=io.StringIO()
                     cols=["strategy","symbol","side","entry_t","exit_t","entry","exit","qty","margin","notional","pnl","fees","funding","reason","entry_source","exit_source","balance"]

@@ -1,12 +1,15 @@
 import sqlite3,json,time,uuid
 from pathlib import Path
-from .engine import STRATEGIES,make_account,summarize,STEP,HOUR,FOUR
+from .engine import STRATEGIES,BASE_STRATEGIES,make_account,summarize,STEP,HOUR,FOUR
 
 def dump(value):return json.dumps(value,separators=(",",":"),ensure_ascii=False,allow_nan=False)
 def load(value):return json.loads(value)
 
+REASONS=("not_ready","no_cross","ema_block","busy","no_balance","execution_block","entered")
+
+
 class Store:
-    def __init__(self,path,symbols,capital,risk_profile,keep_existing_capital=False):
+    def __init__(self,path,symbols,capital,risk_profile,keep_existing_capital=False,historical=False):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
         self.symbols=list(symbols);self.capital=float(capital)
         cfg={"symbols":self.symbols,"capital":capital,"risk":risk_profile,"strategies":STRATEGIES}
@@ -23,21 +26,59 @@ class Store:
               CREATE TABLE IF NOT EXISTS samples(strategy TEXT NOT NULL,symbol TEXT NOT NULL,t INTEGER NOT NULL,equity REAL NOT NULL,PRIMARY KEY(strategy,symbol,t));
               CREATE INDEX IF NOT EXISTS sample_time ON samples(t);
               CREATE TABLE IF NOT EXISTS candles(symbol TEXT NOT NULL,t INTEGER NOT NULL,o REAL NOT NULL,h REAL NOT NULL,l REAL NOT NULL,c REAL NOT NULL,rsi REAL,ema REAL,reconstructed INTEGER NOT NULL,PRIMARY KEY(symbol,t));
+              CREATE TABLE IF NOT EXISTS decisions(strategy TEXT NOT NULL,symbol TEXT NOT NULL,counters TEXT NOT NULL,last TEXT NOT NULL,
+                  PRIMARY KEY(strategy,symbol));
               CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,level TEXT NOT NULL,message TEXT NOT NULL);
             """)
             row=c.execute("SELECT v FROM meta WHERE k='config'").fetchone()
-            if row and load(row[0])!=cfg:
-                old=load(row[0])
-                if keep_existing_capital and {**old,"capital":capital}==cfg:
-                    cfg=old;capital=float(old["capital"]);self.capital=capital
-                else:
-                    raise RuntimeError("Налаштування paper-рахунку змінились. Зупиніть програму і використайте нову БД (або перейменуйте data/paper.sqlite3 разом з WAL/SHM після чистої зупинки). Старі результати не змішуються.")
+            old=load(row[0]) if row else None
+            migration=False
+            if old:
+                # Only the EXACT v1.0/v1.1 strategy definitions are accepted for expansion.
+                old_spec=old.get("strategies")
+                if old_spec==BASE_STRATEGIES:
+                    migration=True
+                elif old_spec!=STRATEGIES:
+                    raise RuntimeError("Невідома версія стратегій у БД; створіть резервну копію перед оновленням.")
+                check={**old,"strategies":STRATEGIES}
+                if keep_existing_capital:check["capital"]=capital
+                if check!=cfg:
+                    raise RuntimeError("Налаштування paper-рахунку змінились. Зупиніть програму і використайте нову БД. Старі результати не змішуються.")
+                capital=float(old["capital"]);self.capital=capital;cfg["capital"]=capital
+            backup=None
+            if migration:
+                # Backup includes any WAL data and keeps the original account/trade history.
+                folder=self.path.parent/"paper_backups";folder.mkdir(exist_ok=True)
+                backup=folder/(self.path.stem+"-pre-v12-"+str(int(time.time()*1000))+"-"+uuid.uuid4().hex[:8]+".sqlite3")
+                try:
+                    with sqlite3.connect(backup) as dst:c.backup(dst)
+                except Exception:
+                    backup.unlink(missing_ok=True);raise
+            c.execute("BEGIN IMMEDIATE")
+            now=int(time.time()*1000)
             if not row:
                 c.execute("INSERT INTO meta VALUES('config',?)",(dump(cfg),))
-                c.execute("INSERT INTO meta VALUES('paper_started',?)",(dump(int(time.time()*1000)),))
+                c.execute("INSERT INTO meta VALUES('paper_started',?)",(dump(now),))
+            if migration:
+                prev=c.execute("SELECT v FROM meta WHERE k='paper_started'").fetchone()
+                cursor=c.execute("SELECT MAX(cursor) FROM market").fetchone()[0]
+                # Never retroactively create entries before the upgrade in live mode.
+                # Historical demo can continue from its own saved replay cursor.
+                earliest=((now+STEP-1)//STEP)*STEP
+                started=(cursor+STEP if cursor is not None else now) if historical else max(earliest,(cursor+STEP if cursor is not None else 0))
+                profile_start={s:(load(prev[0]) if prev else None) if s in BASE_STRATEGIES else started for s in STRATEGIES}
+                c.execute("UPDATE meta SET v=? WHERE k='config'",(dump(cfg),))
+                for k,v in (("profile_started",profile_start),("comparison_started",started),("migration_backup",backup.name)):
+                    c.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",(k,dump(v)))
+                c.execute("INSERT INTO events(t,level,message) VALUES(?,?,?)",(now,"info","v1.2: додано 6 незалежних профілів, старі рахунки збережено. Копія: "+backup.name))
+            elif not row:
+                for k,v in (("profile_started",{s:now for s in STRATEGIES}),("comparison_started",now)):
+                    c.execute("INSERT INTO meta VALUES(?,?)",(k,dump(v)))
             for s in STRATEGIES:
                 for p in self.symbols:
-                    c.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)",(s,p,dump(make_account(capital/len(self.symbols)))))
+                    account=make_account(capital/len(self.symbols))
+                    if migration and s not in BASE_STRATEGIES:account["active_from"]=started
+                    c.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)",(s,p,dump(account)))
     def connect(self):
         c=sqlite3.connect(self.path,timeout=20)
         c.row_factory=sqlite3.Row;c.execute("PRAGMA synchronous=FULL");c.execute("PRAGMA busy_timeout=20000")
@@ -53,7 +94,7 @@ class Store:
             row=c.execute("SELECT * FROM market WHERE symbol=?",(symbol,)).fetchone()
             a={r["strategy"]:load(r["state"]) for r in c.execute("SELECT strategy,state FROM accounts WHERE symbol=?",(symbol,))}
         return (None if row is None else {**dict(row),"indicator":load(row["indicator"])}),a
-    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles=()):
+    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles=(),decisions=()):
         # Single transaction: persist cursor, accounts, trade journal, samples together.
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -72,6 +113,12 @@ class Store:
             for x in signals:
                 c.execute("INSERT INTO signals(strategy,symbol,t,data) VALUES(?,?,?,?)",(x["strategy"],symbol,x["t"],dump(x)))
             if samples:c.executemany("INSERT INTO samples VALUES(?,?,?,?)",samples)
+            for ident,delta,last in decisions:
+                row=c.execute("SELECT counters FROM decisions WHERE strategy=? AND symbol=?",(ident,symbol)).fetchone()
+                counters=load(row[0]) if row else {}
+                for k,v in delta.items():counters[k]=counters.get(k,0)+v
+                c.execute("""INSERT INTO decisions VALUES(?,?,?,?) ON CONFLICT(strategy,symbol) DO UPDATE SET
+                      counters=excluded.counters,last=excluded.last""",(ident,symbol,dump(counters),dump(last)))
             self._write_candles(c,symbol,cursor,candles)
     def _write_candles(self,c,symbol,cursor,rows):
         if rows:
@@ -112,11 +159,11 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             cfg=load(c.execute("SELECT v FROM meta WHERE k='config'").fetchone()[0])
             cfg["capital"]=capital
-            for table in ("trades","signals","samples","market","accounts"):
+            for table in ("trades","signals","samples","market","accounts","decisions"):
                 c.execute("DELETE FROM "+table)
             for st in STRATEGIES:
                 for sym in self.symbols:c.execute("INSERT INTO accounts VALUES(?,?,?)",(st,sym,dump(make_account(capital/len(self.symbols)))))
-            for k,v in (("config",cfg),("paper_started",now),("last_paper_backup",backup.name)):
+            for k,v in (("config",cfg),("paper_started",now),("last_paper_backup",backup.name),("profile_started",{s:now for s in STRATEGIES}),("comparison_started",now),("migration_backup",None)):
                 c.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",(k,dump(v)))
             c.execute("INSERT INTO events(t,level,message) VALUES(?,?,?)",(now,"info",f"Paper скинуто: {capital:g} USDT / стратегія. Копія: {backup.name}"))
         self.capital=float(capital)
@@ -133,7 +180,7 @@ class Store:
     def state(self):
         with self.connect() as c:
             c.execute("BEGIN")
-            meta={r["k"]:load(r["v"]) for r in c.execute("SELECT k,v FROM meta WHERE k IN ('paper_started','last_paper_backup','config')")}
+            meta={r["k"]:load(r["v"]) for r in c.execute("SELECT k,v FROM meta WHERE k IN ('paper_started','last_paper_backup','config','profile_started','comparison_started','migration_backup')")}
             ac=[{**load(r["state"]),"strategy":r["strategy"],"symbol":r["symbol"]} for r in c.execute("SELECT * FROM accounts ORDER BY strategy,symbol")]
             markets=[]
             for r in c.execute("SELECT * FROM market ORDER BY symbol"):
@@ -145,16 +192,20 @@ class Store:
         for ident,spec in STRATEGIES.items():
             q=[a for a in ac if a["strategy"]==ident]
             summary=summarize(q);closed=sum(a["gp"]-a["gl"] for a in q)
-            grouped.append({"id":ident,**spec,**summary,"closed_pnl":closed,"open_pnl":summary["pnl"]-closed,
+            grouped.append({"id":ident,**spec,**summary,"started":meta.get("profile_started",{}).get(ident,meta.get("paper_started")),"closed_pnl":closed,"open_pnl":summary["pnl"]-closed,
                             "margin_used":sum(a["position"]["margin"] for a in q if a["position"])})
         positions=[]
         for a in ac:
             p=a["position"]
             if p:positions.append(dict(strategy=a["strategy"],symbol=a["symbol"],equity=a["equity"],balance=a["balance"],unrealized=a["equity"]-a["balance"],position=p))
-        return {"strategies":grouped,"markets":markets,"positions":positions,"capital":float(meta["config"]["capital"]),"paper_started":meta.get("paper_started"),"paper_backup":meta.get("last_paper_backup"),"accounts":[dict(strategy=a["strategy"],symbol=a["symbol"],balance=a["balance"],equity=a["equity"],pnl=a["equity"]-a["initial"],trades=a["trades"],dd=100*a["dd"]) for a in ac]}
-    def trades(self,strategy=None,symbol=None,limit=100,offset=0):
+        return {"strategies":grouped,"markets":markets,"positions":positions,"capital":float(meta["config"]["capital"]),"paper_started":meta.get("paper_started"),"paper_backup":meta.get("last_paper_backup"),"comparison_started":meta.get("comparison_started"),"migration_backup":meta.get("migration_backup"),"accounts":[dict(strategy=a["strategy"],symbol=a["symbol"],balance=a["balance"],equity=a["equity"],pnl=a["equity"]-a["initial"],trades=a["trades"],dd=100*a["dd"]) for a in ac]}
+    def trades(self,strategy=None,symbol=None,limit=100,offset=0,family=None):
         where=[];args=[]
         if strategy:where.append("strategy=?");args.append(strategy)
+        if family:
+            ids=[s for s,p in STRATEGIES.items() if p["family"]==family]
+            if not ids:raise ValueError("Невідома родина стратегій")
+            where.append("strategy IN ("+",".join("?" for _ in ids)+")");args.extend(ids)
         if symbol:where.append("symbol=?");args.append(symbol)
         clause=(" WHERE "+" AND ".join(where)) if where else ""
         with self.connect() as c:
@@ -170,6 +221,21 @@ class Store:
             rows=c.execute("""SELECT strategy,t,SUM(equity) AS equity,COUNT(*) AS n FROM samples WHERE t>=?
                 GROUP BY strategy,t HAVING COUNT(*)=? ORDER BY t,strategy""",(cutoff,len(self.symbols))).fetchall()
         return [dict(r) for r in rows]
+    def entry_diagnostics(self):
+        with self.connect() as c:
+            rows={(r["strategy"],r["symbol"]):(load(r["counters"]),load(r["last"])) for r in c.execute("SELECT * FROM decisions")}
+        profiles=[]
+        for ident,spec in STRATEGIES.items():
+            coins=[];totals={k:0 for k in REASONS};sources={}
+            for sym in self.symbols:
+                counters,last=rows.get((ident,sym),({},None))
+                counts={k:counters.get(k,0) for k in REASONS}
+                for k,v in counts.items():totals[k]+=v
+                for k,v in counters.items():
+                    if k.startswith("source_"):sources[k[7:]]=sources.get(k[7:],0)+v
+                coins.append(dict(symbol=sym,counts=counts,checks=sum(counts.values()),last=last))
+            profiles.append(dict(id=ident,**spec,counts=totals,checks=sum(totals.values()),sources=sources,coins=coins))
+        return profiles
     def diagnostics(self):
         with self.connect() as c:
             events=[dict(r) for r in c.execute("SELECT t,level,message FROM events ORDER BY id DESC LIMIT 80")]
@@ -177,4 +243,8 @@ class Store:
             signals=[load(r[0]) for r in c.execute("SELECT data FROM signals ORDER BY t DESC,id DESC LIMIT 60")]
             check=c.execute("PRAGMA quick_check(1)").fetchone()[0]
         size=sum(p.stat().st_size for p in (self.path,Path(str(self.path)+"-wal"),Path(str(self.path)+"-shm")) if p.exists())
-        return dict(events=events,counts=counts,signals=signals,db_bytes=size,integrity=check)
+        state=self.state()
+        return dict(events=events,counts=counts,signals=signals,db_bytes=size,integrity=check,
+                    entry_diagnostics=self.entry_diagnostics(),strategies=state["strategies"],markets=state["markets"],
+                    accounts=state["accounts"],positions=state["positions"],comparison_started=state["comparison_started"],
+                    migration_backup=state["migration_backup"],paper_started=state["paper_started"])

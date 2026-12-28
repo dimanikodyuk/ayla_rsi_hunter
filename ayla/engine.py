@@ -6,11 +6,27 @@ STEP=900_000
 HOUR=3_600_000
 FOUR=14_400_000
 SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","DOGEUSDT","BNBUSDT")
-STRATEGIES={
+BASE_STRATEGIES={
     "rsi_short":{"name":"RSI Short","desc":"1H RSI перетинає 70 вниз; тільки Short.","filter":False,"both":False,"stop":.02,"target":.03},
     "trend_short":{"name":"RSI Trend Short","desc":"1H RSI перетинає 70 вниз, остання закрита 4H нижче EMA200.","filter":True,"both":False,"stop":.02,"target":.03},
     "adaptive":{"name":"RSI Adaptive","desc":"RSI 30/70 + напрямок EMA200 на 4H, Long і Short.","filter":True,"both":True,"stop":.03,"target":.045},
 }
+# Independent portfolios; changing only the RSI thresholds isolates entry strictness.
+PROFILES={
+    "soft":{"label":"М’які","short":60,"long":40},
+    "medium":{"label":"Середні","short":65,"long":35},
+    "strict":{"label":"Жорсткі","short":70,"long":30},
+}
+STRATEGIES={}
+for family,base in BASE_STRATEGIES.items():
+    for profile,policy in PROFILES.items():
+        ident=family if profile=="strict" else family+"_"+profile
+        thresholds=f'{policy["short"]} вниз' + (f' / {policy["long"]} вгору' if base["both"] else "")
+        desc=f'RSI 1H: {thresholds}. '+("EMA200 4H за напрямком." if base["filter"] else "Без фільтра EMA200.")
+        STRATEGIES[ident]={**base,"name":base["name"]+" · "+policy["label"],"desc":desc,
+                           "family":family,"family_name":base["name"],"profile":profile,
+                           "profile_label":policy["label"],"short_rsi":policy["short"],"long_rsi":policy["long"]}
+
 @dataclass(slots=True)
 class Bar:
     t:int
@@ -81,13 +97,20 @@ def signal(ind,t):
     if t%HOUR or ind["last"]!=t-STEP:return (None,None,trend)
     return h1["rsi"],h1["prior_rsi"],trend
 
+def evaluate_entry(strategy,sig):
+    """Authoritative reason/candidate for a single closed hourly decision."""
+    r,prior,trend=sig;s=STRATEGIES[strategy]
+    if r is None or prior is None:return 0,"not_ready"
+    short=prior>=s["short_rsi"] and r<s["short_rsi"]
+    long=s["both"] and prior<=s["long_rsi"] and r>s["long_rsi"]
+    side=-1 if short else 1 if long else 0
+    if not side:return 0,"no_cross"
+    if s["filter"] and trend!=side:return side,"ema_block"
+    return side,"eligible"
+
 def entry_signal(strategy,sig):
-    r,prior,trend=sig
-    if r is None or prior is None:return 0
-    s=STRATEGIES[strategy]
-    if prior>=70 and r<70 and (not s["filter"] or trend<0):return -1
-    if s["both"] and prior<=30 and r>30 and (not s["filter"] or trend>0):return 1
-    return 0
+    side,reason=evaluate_entry(strategy,sig)
+    return side if reason=="eligible" else 0
 
 def make_account(cash):
     return dict(initial=float(cash),balance=float(cash),equity=float(cash),peak=float(cash),dd=0.,position=None,

@@ -1,7 +1,7 @@
 import time,threading,concurrent.futures
 from datetime import datetime,timezone
 from . import archive
-from .engine import STEP,HOUR,FOUR,STRATEGIES,new_indicators,signal,feed,step
+from .engine import STEP,HOUR,FOUR,STRATEGIES,new_indicators,signal,feed,step,evaluate_entry
 
 class Scanner:
     def __init__(self,store,market,config,risk,archive_root,mode="live"):
@@ -71,7 +71,7 @@ class Scanner:
         with self.lock:self.symbol_state[sym]={"status":status,**kw}
     def _process(self,symbol,row,accounts,bars,target,source_override=None):
         if not bars:return
-        ind=row["indicator"];expected=row["cursor"];trades=[];signals=[];samples=[];candles=[]
+        ind=row["indicator"];expected=row["cursor"];trades=[];signals=[];samples=[];candles=[];decisions={}
         price=row["price"];mark=row["mark"];cursor=expected
         for b in bars:
             if self.stop_event.is_set():break
@@ -79,14 +79,27 @@ class Scanner:
             sig=signal(ind,b.t)
             source=source_override or ("live" if b.t==target-STEP else "catchup")
             for s in STRATEGIES:
-                closed,opened=step(accounts[s],s,symbol,b,sig,self.risk,source)
+                a=accounts[s]
+                if b.t<a.get("active_from",0):continue
+                had_position=a["position"] is not None
+                closed,opened=step(a,s,symbol,b,sig,self.risk,source)
                 trades.extend(closed);signals.extend(opened)
+                if b.t%HOUR==0:
+                    side,reason=evaluate_entry(s,sig)
+                    if opened:reason="entered"
+                    elif reason=="eligible":
+                        reason="busy" if had_position else "no_balance" if a["balance"]<=0.0001 else "execution_block"
+                    counts,_=decisions.get(s,({},None))
+                    counts[reason]=counts.get(reason,0)+1
+                    key="source_"+source;counts[key]=counts.get(key,0)+1
+                    decisions[s]=(counts,dict(t=b.t,rsi=sig[0],prior_rsi=sig[1],trend=sig[2],side=side,reason=reason,source=source))
             feed(ind,b);cursor=b.t;price=b.c;mark=b.mc
             candles.append(self.chart_row(b,ind))
             if (b.t+STEP)%HOUR==0:
-                for s,a in accounts.items():samples.append((s,symbol,b.t+STEP,a["equity"]))
+                for s,a in accounts.items():
+                    if b.t>=a.get("active_from",0):samples.append((s,symbol,b.t+STEP,a["equity"]))
         if cursor>expected:
-            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles)
+            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles,[(s,*v) for s,v in decisions.items()])
         return cursor
     def _warmup(self,sym,target,accounts):
         self.mark(sym,"warming",detail="Завантаження історії RSI/EMA200")
