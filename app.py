@@ -11,6 +11,8 @@ from ayla.store import Store
 from ayla.scanner import Scanner
 from ayla.backtest import BacktestJob
 from ayla.archive import manifest
+from ayla.research import analysis
+from ayla.maintenance import Autonomous
 
 ROOT=Path(__file__).resolve().parent
 
@@ -35,16 +37,18 @@ class Application:
         self.scanner=Scanner(self.store,self.market,config,self.risk,ROOT/"archive",mode)
         self.backtest=BacktestJob(ROOT/"archive",self.store)
         self.archive=manifest(ROOT/"archive")
+        self.autonomous=Autonomous(self)
     def status(self):
         return {"version":__version__,"paper_only":True,"mode":self.mode,"risk":asdict(self.risk),"reset_capital":self.config["paper_capital"],
-                "symbols":self.config["symbols"],"scanner":self.scanner.snapshot(),"entry_diagnostics":self.store.entry_diagnostics(),**self.store.state()}
+                "symbols":self.config["symbols"],"scanner":self.scanner.snapshot(),"autonomous":self.autonomous.snapshot(),"entry_diagnostics":self.store.entry_diagnostics(),**self.store.state()}
     def diagnostics(self):
         return {"version":__version__,"python":sys.version.split()[0],"platform":sys.platform,"mode":self.mode,
-                "scanner":self.scanner.snapshot(),"risk":asdict(self.risk),"archive":self.archive,**self.store.diagnostics()}
+                "scanner":self.scanner.snapshot(),"risk":asdict(self.risk),"archive":self.archive,"autonomous":self.autonomous.snapshot(),
+                "laboratory":{**analysis(self.store,30,scope="forward"),"research_retention_days":self.config["history_retention_days"]},**self.store.diagnostics()}
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        server_version="AylaRSI/1.2"
+        server_version="AylaRSI/1.3"
         def log_message(self,fmt,*args):
             if self.path.startswith("/api") and " 200 " in fmt%args:return
             super().log_message(fmt,*args)
@@ -79,13 +83,20 @@ def handler(app):
                     return self.respond(app.store.trades(st,sym,limit,offset,family))
                 if path=="/api/trades.csv":
                     rows=app.store.trades(limit=10000)["rows"];out=io.StringIO()
-                    cols=["strategy","symbol","side","entry_t","exit_t","entry","exit","qty","margin","notional","pnl","fees","funding","reason","entry_source","exit_source","balance"]
-                    w=csv.DictWriter(out,fieldnames=cols);w.writeheader();w.writerows(rows)
+                    cols=["strategy","symbol","side","entry_t","exit_t","entry","exit","qty","margin","notional","pnl","fees","funding","reason","entry_source","exit_source","balance","regime"]
+                    w=csv.DictWriter(out,fieldnames=cols,extrasaction="ignore");w.writeheader();w.writerows(rows)
                     return self.respond("\ufeff"+out.getvalue(),ctype="text/csv; charset=utf-8",extra={"Content-Disposition":"attachment; filename=ayla_trades.csv"})
                 if path=="/api/diagnostics":return self.respond(app.diagnostics())
+                if path=="/api/lab":
+                    return self.respond({**analysis(app.store,int(q.get("days",["30"])[0]),q.get("strategy",[None])[0] or None,
+                                  q.get("symbol",[None])[0] or None,q.get("scope",["forward"])[0],q.get("source",["all"])[0]),"research_retention_days":app.config["history_retention_days"]})
+                if path=="/api/report/latest":
+                    report=app.autonomous.report_file()
+                    if not report:return self.respond({"error":"Щоденний звіт ще не створено"},404)
+                    return self.respond(report.read_bytes(),extra={"Content-Disposition":"attachment; filename=ayla-rsi-"+report.name})
                 if path=="/api/backtest":return self.respond(app.backtest.snapshot())
                 if path=="/api/archive":return self.respond(app.archive)
-                static={"/":("index.html","text/html; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8")}
+                static={"/":("index.html","text/html; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8"),"/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),"/icon.png":("icon.png","image/png"),"/icon-512.png":("icon-512.png","image/png")}
                 if path in static:
                     fn,ct=static[path];return self.respond((ROOT/"web"/fn).read_bytes(),ctype=ct)
                 return self.respond({"error":"Не знайдено"},404)
@@ -133,10 +144,10 @@ def main():
         print(f"AYLA RSI HUNTER {__version__} | PAPER ONLY | {mode.upper()}",flush=True)
         print(f"Локальна вебпанель: http://127.0.0.1:{server.server_port}",flush=True)
         if host=="0.0.0.0":print(f"LAN: http://<IP-комп'ютера>:{server.server_port} (не відкривайте порт в інтернет)",flush=True)
-        app.scanner.start()
+        app.scanner.start();app.autonomous.start()
         if args.open:threading.Timer(.5,lambda:webbrowser.open(f"http://127.0.0.1:{server.server_port}")).start()
         server.serve_forever(poll_interval=.5)
     except KeyboardInterrupt:pass
-    finally:server.server_close();app.scanner.close()
+    finally:server.server_close();app.autonomous.close();app.scanner.close()
 if __name__=="__main__":
     main()

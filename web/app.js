@@ -17,7 +17,7 @@ function grouped(rows,render){
 const STATUS={starting:"Запуск",waiting:"Очікування",warming:"Підготовка RSI/EMA",syncing:"Синхронізація",scanning:"Сканування активне",ready:"Оновлено",paused:"Пауза",catchup:"Відновлення історії",degraded:"Частково доступно",error:"Помилка даних",offline:"Офлайн",demo_running:"Демо: відтворення",demo_done:"Демо завершено",stopped:"Зупинено"};
 const SOURCE={live:"Поточна свічка",catchup:"Відтворення",demo:"Демо",backtest:"Бектест"};
 const REASON={stop:"Stop Loss",target:"Take Profit",liquidation:"Ліквідація",period_end:"Кінець тесту"};
-const TITLES={overview:["Огляд портфелів","Віртуальні ф’ючерсні рахунки · USDT perpetual"],market:["Ринок","Індикатори та стан шести монет"],paper:["Paper Trading","Віртуальні рахунки, PnL та історія угод"],trades:["Угоди","Журнал закритих paper-позицій"],backtest:["Бектест","Дослідницька перевірка на історії"],diagnostics:["Діагностика","API, база даних, сигнали та повідомлення"]};
+const TITLES={overview:["Огляд портфелів","Віртуальні ф’ючерсні рахунки · USDT perpetual"],market:["Ринок","Індикатори та стан шести монет"],paper:["Paper Trading","Віртуальні рахунки, PnL та історія угод"],trades:["Угоди","Журнал закритих paper-позицій"],backtest:["Бектест","Дослідницька перевірка на історії"],lab:["Лабораторія","Аналітика профілів, режимів ринку та сигналів"],diagnostics:["Діагностика","API, база даних, сигнали та повідомлення"]};
 const escapeHtml=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=(v,d=2)=>typeof v==="number"&&Number.isFinite(v)?v.toLocaleString("uk-UA",{minimumFractionDigits:d,maximumFractionDigits:d}):"—";
 const signed=(v,d=2)=>typeof v==="number"&&Number.isFinite(v)?(v>0?"+":"")+fmt(v,d):"—";
@@ -36,11 +36,20 @@ let current="overview",state=null,diag=null,tradeOffset=0,tradeTotal=0,backtest=
 
 async function api(path,payload){
   const opts=payload===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Ayla-Request":"1"},body:JSON.stringify(payload)};
-  const r=await fetch(path,opts);const j=await r.json();
-  if(!r.ok)throw new Error(j.error||"Помилка "+r.status);return j;
+  const ctl=typeof AbortController==="undefined"?null:new AbortController();
+  const timer=ctl?setTimeout(()=>ctl.abort(),45000):null;
+  if(ctl)opts.signal=ctl.signal;
+  try{const r=await fetch(path,opts);const j=await r.json();if(!r.ok)throw new Error(j.error||"Помилка "+r.status);return j;}
+  finally{if(timer!=null)clearTimeout(timer);}
 }
 function notice(text){$("notice").hidden=!text;$("notice").textContent=text||"";}
 function tr(cells){return "<tr>"+cells.map(x=>"<td>"+x+"</td>").join("")+"</tr>";}
+function labelTables(){
+  document.querySelectorAll("table.mobile-cards").forEach(table=>{
+    const headers=[...table.querySelectorAll("thead th")].map(x=>x.textContent);
+    table.querySelectorAll("tbody tr").forEach(row=>[...row.cells].forEach((cell,i)=>cell.dataset.label=headers[i]||""));
+  });
+}
 function safe(v){return escapeHtml(v);}
 function value(v,format=signed){return '<span class="'+color(v)+'">'+format(v)+"</span>";}
 function setDot(id,status){$(id).className="dot "+(["ready","demo_done"].includes(status)?"good":["error","degraded"].includes(status)?"bad":["paused","catchup","scanning","starting","demo_running"].includes(status)?"warn":"");}
@@ -75,13 +84,17 @@ function renderStatus(s){
   $("markets").innerHTML=s.symbols.map(sym=>{
     const x=bySym[sym]||{},q=scan.symbols[sym]||{},trend=x.trend===1?"Висхідний":x.trend===-1?"Низхідний":"—";
     const c=x.trend===1?"positive":x.trend===-1?"negative":"neutral-text";
-    return tr(['<button class="market-link" data-symbol="'+safe(sym)+'">'+safe(sym)+'</button>',price(x.price),x.rsi==null?"—":'<span class="'+(x.rsi>=70?"negative":x.rsi<=30?"positive":"")+'">'+fmt(x.rsi,1)+'</span>',price(x.ema4),'<span class="'+c+'">'+trend+'</span>',dt(x.cursor?x.cursor+900000:0),'<span title="'+safe(q.error||q.detail||"")+'">'+safe(STATUS[q.status]||q.status||"Очікування")+(q.pending?" ("+q.pending+")":"")+'</span>']);
+    return tr(['<button class="market-link" data-symbol="'+safe(sym)+'">'+safe(sym)+'</button>',price(x.price),x.rsi==null?"—":'<span class="'+(x.rsi>=70?"negative":x.rsi<=30?"positive":"")+'">'+fmt(x.rsi,1)+'</span>',price(x.ema4),'<span class="'+c+'">'+trend+(x.regime?' · '+safe(REGIME[x.regime]||x.regime):'')+'</span>',dt(x.cursor?x.cursor+900000:0),'<span title="'+safe(q.error||q.detail||"")+'">'+safe(STATUS[q.status]||q.status||"Очікування")+(q.pending?" ("+q.pending+")":"")+'</span>']);
   }).join("");
   $("account-rows").innerHTML=s.accounts.map(x=>tr([safe(strategy(x.strategy)),safe(x.symbol),fmt(x.equity),value(x.pnl),fmt(x.trades,0),pct(x.dd)])).join("");
   if($("chart-symbol").options.length===0)for(const x of s.symbols){const o=document.createElement("option");o.value=x;o.textContent=x;$("chart-symbol").append(o);}
   if(current==="market")renderSignal();
+  if(s.autonomous)renderHealth(s.autonomous);
   if(current==="paper")renderPaper(s);
   if($("trade-symbol").options.length===1)for(const x of s.symbols){const o=document.createElement("option");o.value=x;o.textContent=x;$("trade-symbol").append(o);}
+  if($("lab-symbol").options.length<=1)for(const x of s.symbols){const o=document.createElement("option");o.value=x;o.textContent=x;$("lab-symbol").append(o);}
+  if(!labOptionsReady){for(const [id,name] of Object.entries(NAMES)){const o=document.createElement("option");o.value=id;o.textContent=name;$("lab-strategy").append(o);}labOptionsReady=true;}
+  labelTables();
 }
 function canvasChart(canvas,series,legend){
   const ctx=canvas.getContext("2d"),width=canvas.clientWidth;
@@ -120,7 +133,7 @@ async function loadTrades(){
   tradeTotal=a.total;
   $("trade-rows").innerHTML=a.rows.map(x=>tr([dt(x.exit_t),safe(strategy(x.strategy)),safe(x.symbol),side(x.side),price(x.entry)+" → "+price(x.exit),safe(REASON[x.reason]||x.reason),fmt(x.fees,4),value(x.funding,v=>signed(v,4)),value(x.pnl,v=>signed(v,4)),safe(SOURCE[x.entry_source]||x.entry_source)+(x.entry_source!==x.exit_source?" → "+safe(SOURCE[x.exit_source]||x.exit_source):"")])).join("");
   $("trade-empty").hidden=a.rows.length>0;$("trade-pages").textContent=a.total?(tradeOffset+1)+"–"+Math.min(a.total,tradeOffset+50)+" / "+a.total:"0 угод";
-  $("prev").disabled=tradeOffset===0;$("next").disabled=tradeOffset+50>=a.total;
+  $("prev").disabled=tradeOffset===0;$("next").disabled=tradeOffset+50>=a.total;labelTables();
 }
 let lastDiag=0;
 function renderFunnel(){
@@ -142,7 +155,7 @@ function renderFunnel(){
 }
 $("diag-symbol").addEventListener("change",renderFunnel);
 async function loadDiag(){
-  diag=await api("/api/diagnostics");lastDiag=Date.now();renderFunnel();
+  diag=await api("/api/diagnostics");lastDiag=Date.now();renderFunnel();if(diag.autonomous)renderHealth(diag.autonomous);
   const sc=diag.scanner;
   const rows=[["Режим",diag.mode.toUpperCase()+" PAPER"],["Python",diag.python],["Стан",STATUS[sc.status]||sc.status],["Активний API",sc.endpoint||"—"],["Запити / помилки",sc.requests+" / "+sc.api_errors],["Оновлено · Київ",dt(sc.last_scan)],["Час циклу",sc.last_duration==null?"—":fmt(sc.last_duration,2)+" с"],["Uptime",fmt(sc.uptime/60,1)+" хв"],["Розмір SQLite",fmt(diag.db_bytes/1048576,2)+" МБ"],["Цілісність БД",diag.integrity],["Угоди / сигнали",diag.counts.trades+" / "+diag.counts.signals],["Семпли капіталу",diag.counts.samples],["Остання помилка",sc.last_error||"—"]];
   $("diag-grid").innerHTML=rows.map(([k,v])=>'<div class="detail-cell"><span>'+safe(k)+'</span><strong>'+safe(v)+'</strong></div>').join("");
@@ -172,6 +185,52 @@ async function pollBT(){
     else $("bt-state").textContent="";
   }catch(e){notice(e.message);}finally{busyBT=false;}
 }
+const REGIME={up:"Зростання",down:"Падіння",flat:"Зона флету",unknown:"Невідомо"};
+const SAMPLE={none:"Немає",small:"Мала (<30)",preliminary:"Попередня (30–99)",accumulated:"100–299",extended:"300+"};
+let labOptionsReady=false,labData=null,lastLab=0,labRequest=0;
+function renderHealth(a){
+ const r=a.resources||{},rows=[["Режим",a.enabled?"Автономний":"Неактивний (офлайн/демо)"],["Навантаження 1 хв / CPU",fmt(r.load_1m,2)+" / "+(r.cpu_count??"—")],["CPU використання",pct(r.cpu_busy_pct)],["RAM доступна / всього",fmt(r.ram_available_mib,0)+" / "+fmt(r.ram_total_mib,0)+" МіБ"],["RAM процесу",fmt(r.process_rss_mib,1)+" МіБ"],["Температура thermal zone",r.temperature_c==null?"—":fmt(r.temperature_c,1)+" °C"],["Диск вільний / всього",fmt(r.disk_free_gib)+" / "+fmt(r.disk_total_gib)+" ГіБ"],["Watchdog",fmt(a.watchdog_timeout_s/60,0)+" хв без heartbeat"],["Backup UTC",a.backup||"Ще немає"],["Звіт UTC",a.report||"Ще немає"],["Telegram",({disabled:"Не налаштовано",configured:"Налаштовано",ok:"OK",error:"Помилка доставки"})[a.telegram]||"—"]];
+ $("health-grid").innerHTML=rows.map(([k,v])=>'<div class="detail-cell"><span>'+safe(k)+'</span><strong>'+safe(v)+'</strong></div>').join("");
+ $("daily-report").hidden=!a.report;
+ $("health-note").textContent=(a.maintenance_error?"Проблема обслуговування: "+a.maintenance_error+" · ":"")+"Зберігається до "+a.backup_keep+" автоматичних копій і "+a.report_keep+" щоденних JSON. Ручні копії не видаляються. Заміри: "+dt(r.ts);
+}
+function renderHeat(){
+ if(!labData)return;
+ const metric=$("heat-metric").value||"pnl",cells=labData.heatmap;
+ const cellValue=c=>metric==="wins"?(c.trades?100*c.wins/c.trades:null):metric==="candidates"?c.candidates:metric==="trades"?c.trades:c.pnl;
+ const seen=c=>metric==="candidates"?c.candidates>0:c.trades>0;
+ const max=Math.max(1e-9,...cells.filter(seen).map(c=>Math.abs(metric==="wins"?cellValue(c)-50:cellValue(c))));
+ $("heat-head").innerHTML="<tr><th>День</th>"+Array.from({length:24},(_,h)=>"<th>"+String(h).padStart(2,"0")+"</th>").join("")+"</tr>";
+ $("heat-rows").innerHTML=["Пн","Вт","Ср","Чт","Пт","Сб","Нд"].map((d,i)=>"<tr><th>"+d+"</th>"+cells.filter(c=>c.day===i).map(c=>{
+  const v=cellValue(c),has=seen(c),signedVal=metric==="wins"?v-50:v;
+  const intensity=Math.max(1,Math.min(3,Math.ceil(3*Math.abs(signedVal)/max)));
+  const cls=has?(signedVal<0?"heat-d":signedVal>0?"heat-u":"heat-zero")+((signedVal===0)?"":intensity):"heat-empty";
+  const label=has?(metric==="pnl"?signed(v,1):metric==="wins"?fmt(v,0)+"%":fmt(v,0)):"—";
+  const title=d+" "+String(c.hour).padStart(2,"0")+":00 · угод "+c.trades+" · PnL "+signed(c.pnl)+" · RSI-перетинів "+c.candidates;
+  return '<td class="'+cls+'" title="'+safe(title)+'">'+safe(label)+'</td>';
+ }).join("")+"</tr>").join("");
+ $("heat-note").textContent="Час входу · "+labData.timezone+" · "+(metric==="pnl"?"USDT, закриті угоди":metric==="wins"?"Win Rate, % (50% — нейтрально)":metric==="candidates"?"RSI-перетини (події профілів)":"Кількість закритих угод");
+}
+function horizon(h){return h.n?value(h.avg,signedPct)+" / "+fmt(h.n,0):"— / 0";}
+function renderLab(x){
+ labData=x;
+ $("lab-window").textContent=(x.anchor&&x.anchor>=x.cutoff?"Період за ринковими даними: "+dt(x.cutoff)+" — "+dt(x.anchor):"Очікування першої свічки в цьому періоді.")+" · "+(x.scope==="forward"?"Нові входи після v1.3; попередні позиції не змішуються.":"Вся історія входів у вибраному періоді.")+" · PF — лише за наявності збитків. Завершені сигнали зберігаються "+(x.research_retention_days??"—")+" днів; давніші періоди можуть мати неповне покриття.";
+ $("lab-summary").innerHTML=[["Закриті угоди",fmt(x.trades,0)],["RSI-перетини",fmt(x.candidates,0)],["Профілі",fmt(x.strategies.length,0)]].map(([a,b])=>'<div class="detail-cell"><span>'+safe(a)+'</span><strong>'+safe(b)+'</strong></div>').join("");
+ $("lab-ranking").innerHTML=x.strategies.map(r=>tr([safe(r.name),fmt(r.n,0),value(r.pnl),pct(r.win_rate),fmt(r.pf),value(r.avg),fmt(r.duration_h),fmt(r.avg_win),fmt(r.avg_loss),fmt(r.max_loss_streak,0),fmt(r.max_win_streak,0),fmt(r.closed_dd_usdt),fmt(r.fees),signed(r.funding),safe(SAMPLE[r.sample]||r.sample)])).join("");
+ const smallRows=(rows,label)=>rows.map(r=>tr([safe(label(r)),fmt(r.n,0),value(r.pnl),pct(r.win_rate),fmt(r.pf)])).join("");
+ $("lab-coins").innerHTML=smallRows(x.coins,r=>r.symbol);
+ $("lab-regimes").innerHTML=smallRows(x.regimes,r=>REGIME[r.regime]||r.regime);
+ $("lab-research").innerHTML=x.research.map(r=>tr([safe(r.name),fmt(r.candidates,0),fmt(r.entered,0),fmt(r.replayed,0),...["h1","h4","h24"].map(k=>horizon(r[k])),pct(r.h24.positive_rate)])).join("");
+ $("lab-reasons").innerHTML=x.reasons.map(r=>tr([safe(DECISION[r.reason]||r.reason),fmt(r.candidates,0),...["h1","h4","h24"].map(k=>horizon(r[k]))])).join("");
+ renderHeat();labelTables();
+}
+async function loadLab(){
+ const token=++labRequest,params=new URLSearchParams({days:$("lab-days").value||"30",scope:$("lab-scope").value||"forward",source:$("lab-source").value||"all",strategy:$("lab-strategy").value,symbol:$("lab-symbol").value});
+ try{const data=await api("/api/lab?"+params);if(token!==labRequest)return;lastLab=Date.now();renderLab(data);}
+ catch(e){if(token===labRequest)$("lab-window").textContent="Помилка: "+e.message;}
+}
+["lab-days","lab-scope","lab-source","lab-strategy","lab-symbol"].forEach(id=>$(id).addEventListener("change",loadLab));
+$("heat-metric").addEventListener("change",renderHeat);
 async function refresh(force=false){
   if(busyStatus)return;busyStatus=true;
   try{
@@ -181,12 +240,13 @@ async function refresh(force=false){
     if(current==="market"&&(force||Date.now()-lastChart>30000))await loadChart();
     if(current==="paper"&&(force||Date.now()-lastPaper>30000))await loadPaper();
     if(current==="diagnostics"&&(force||Date.now()-lastDiag>30000))await loadDiag();
+    if(current==="lab"&&(force||Date.now()-lastLab>60000))await loadLab();
     if(current==="backtest"&&force)await pollBT();
   }catch(e){notice("З’єднання: "+e.message);}finally{busyStatus=false;}
 }
 async function navigate(tab){
   current=tab;document.querySelectorAll(".tab").forEach(el=>el.classList.toggle("active",el.id===tab));
-  document.querySelectorAll(".nav").forEach(el=>el.classList.toggle("active",el.dataset.tab===tab));
+  document.querySelectorAll(".nav").forEach(el=>{el.classList.toggle("active",el.dataset.tab===tab);el.classList.toggle("mobile-active",(tab==="trades"&&el.dataset.tab==="paper")||(tab==="backtest"&&el.dataset.tab==="lab"));});
   $("page-title").textContent=TITLES[tab][0];$("page-subtitle").textContent=TITLES[tab][1];
   try{
    if(tab==="overview"){await history();}
@@ -194,10 +254,12 @@ async function navigate(tab){
    if(tab==="market"){renderSignal();await loadChart();}
    if(tab==="paper"){if(state)renderPaper(state);await loadPaper();}
    if(tab==="diagnostics")await loadDiag();
+   if(tab==="lab")await loadLab();
    if(tab==="backtest"){await pollBT();if(backtest)canvasChart($("bt-chart"),btSeries,$("bt-legend"));}
   }catch(e){notice(e.message);}
 }
 document.querySelectorAll(".nav").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.tab)));
+document.querySelectorAll("[data-jump]").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.jump)));
 $("refresh").addEventListener("click",()=>refresh(true));
 ["history-days","history-family"].forEach(id=>$(id).addEventListener("change",()=>history().catch(e=>notice(e.message))));
 $("pause").addEventListener("click",async()=>{if(!state)return;try{await api("/api/control",{action:state.scanner.paused?"resume":"pause"});await refresh(true);}catch(e){notice(e.message);}});
@@ -310,7 +372,7 @@ function renderPaper(s){
   });
   const pos=s.positions.filter(x=>matches(x.strategy,selected));$("paper-open-n").textContent=pos.length;
   $("paper-positions").innerHTML=pos.map(x=>tr([safe(strategy(x.strategy)),safe(x.symbol),dt(x.position.t),side(x.position.side),price(x.position.entry),fmt(x.position.margin),price(x.position.sl)+" / "+price(x.position.tp),value(x.unrealized)])).join("");
-  $("paper-pos-empty").hidden=pos.length>0;
+  $("paper-pos-empty").hidden=pos.length>0;labelTables();
 }
 async function loadPaper(){
   if(!state)return;const token=++paperRequest,selected=$("paper-strategy").value,metric=$("paper-metric").value,days=Number($("paper-days").value);
@@ -331,7 +393,7 @@ async function loadPaper(){
   if(has)canvasChart($("paper-chart"),paperSeries,$("paper-legend"));else $("paper-legend").innerHTML="";
   const visible=log.rows.filter(x=>matches(x.strategy,selected)).slice(0,20);
   $("paper-trades").innerHTML=visible.map(x=>tr([dt(x.exit_t),safe(strategy(x.strategy)),safe(x.symbol),side(x.side),safe(REASON[x.reason]||x.reason),value(x.pnl,v=>signed(v,4))])).join("");
-  $("paper-trade-empty").hidden=visible.length>0;lastPaper=Date.now();
+  $("paper-trade-empty").hidden=visible.length>0;lastPaper=Date.now();labelTables();
 }
 ["paper-strategy","paper-metric","paper-days"].forEach(id=>$(id).addEventListener("change",()=>{if(state)renderPaper(state);loadPaper().catch(e=>notice(e.message));}));
 $("paper-all-trades").addEventListener("click",()=>navigate("trades"));
@@ -348,6 +410,7 @@ $("paper-reset").addEventListener("click",async()=>{
   finally{resetting=false;if(state)renderPaper(state);}
 });
 
-setInterval(()=>refresh(false),10000);
-setInterval(()=>{if(backtestState==="running")pollBT();},1500);
+document.addEventListener?.("visibilitychange",()=>{if(!document.hidden)refresh(true);});
+setInterval(()=>{if(!document.hidden)refresh(false);},15000);
+setInterval(()=>{if(backtestState==="running"&&!document.hidden)pollBT();},1500);
 refresh(true);

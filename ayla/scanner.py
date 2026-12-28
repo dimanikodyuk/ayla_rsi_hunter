@@ -1,6 +1,7 @@
 import time,threading,concurrent.futures
 from datetime import datetime,timezone
 from . import archive
+from .research import regime,make_candidate,observe
 from .engine import STEP,HOUR,FOUR,STRATEGIES,new_indicators,signal,feed,step,evaluate_entry
 
 class Scanner:
@@ -11,7 +12,7 @@ class Scanner:
         self.paused=bool(store.meta("paused",False)) if mode=="live" else False
         self.thread=None;self.status="paused" if self.paused else ("offline" if mode=="offline" else "starting")
         self.symbol_state={s:{"status":"waiting"} for s in store.symbols};self.error_cache={};self.last_scan=None;self.last_duration=None;self.last_error=None
-        self.server_time=None;self.target_end=None;self.scan_count=0;self.started=time.time();self.last_prune=0
+        self.server_time=None;self.target_end=None;self.scan_count=0;self.started=time.time();self.last_prune=0;self.heartbeat=time.monotonic()
     def start(self):
         if self.mode!="offline":
             self.thread=threading.Thread(target=self._loop if self.mode=="live" else self._demo,daemon=True,name="paper-scanner")
@@ -66,23 +67,30 @@ class Scanner:
                         last_scan=self.last_scan,last_duration=self.last_duration,last_error=self.last_error,
                         server_time=self.server_time,target_end=self.target_end,
                         symbols={k:dict(v) for k,v in self.symbol_state.items()},uptime=int(time.time()-self.started),
-                        endpoint=self.market.active,requests=self.market.requests,api_errors=self.market.errors)
+                        endpoint=self.market.active,requests=self.market.requests,api_errors=self.market.errors,heartbeat_age=round(time.monotonic()-self.heartbeat,1))
     def mark(self,sym,status,**kw):
-        with self.lock:self.symbol_state[sym]={"status":status,**kw}
+        with self.lock:self.symbol_state[sym]={"status":status,**kw};self.heartbeat=time.monotonic()
     def _process(self,symbol,row,accounts,bars,target,source_override=None):
         if not bars:return
         ind=row["indicator"];expected=row["cursor"];trades=[];signals=[];samples=[];candles=[];decisions={}
         price=row["price"];mark=row["mark"];cursor=expected
+        pending={(x["strategy"],x["t"]):x for x in self.store.pending_research(symbol)}
+        changed={};lab_start=self.store.meta("lab_started",0)
         for b in bars:
             if self.stop_event.is_set():break
             if b.t!=cursor+STEP:raise ValueError("Пропуск свічки: обробка зупинена")
-            sig=signal(ind,b.t)
+            sig=signal(ind,b.t);market_regime=regime(ind)
             source=source_override or ("live" if b.t==target-STEP else "catchup")
             for s in STRATEGIES:
                 a=accounts[s]
                 if b.t<a.get("active_from",0):continue
                 had_position=a["position"] is not None
+                old_position_regime=(a["position"] or {}).get("regime","unknown")
                 closed,opened=step(a,s,symbol,b,sig,self.risk,source)
+                for x in closed:
+                    x["regime"]=market_regime if x["entry_t"]==b.t else old_position_regime
+                for x in opened:x["regime"]=market_regime
+                if opened and a["position"] is not None:a["position"]["regime"]=market_regime
                 trades.extend(closed);signals.extend(opened)
                 if b.t%HOUR==0:
                     side,reason=evaluate_entry(s,sig)
@@ -93,13 +101,20 @@ class Scanner:
                     counts[reason]=counts.get(reason,0)+1
                     key="source_"+source;counts[key]=counts.get(key,0)+1
                     decisions[s]=(counts,dict(t=b.t,rsi=sig[0],prior_rsi=sig[1],trend=sig[2],side=side,reason=reason,source=source))
+                    if side and b.t>=lab_start:
+                        candidate=make_candidate(s,symbol,b,side,reason,source,market_regime)
+                        pending[(s,b.t)]=candidate;changed[(s,b.t)]=candidate
+            for key,c in list(pending.items()):
+                if observe(c,b,source):changed[key]=c
+                if c["r24"] is not None:pending.pop(key)
+            if b.t%HOUR==0:self.heartbeat=time.monotonic()
             feed(ind,b);cursor=b.t;price=b.c;mark=b.mc
             candles.append(self.chart_row(b,ind))
             if (b.t+STEP)%HOUR==0:
                 for s,a in accounts.items():
                     if b.t>=a.get("active_from",0):samples.append((s,symbol,b.t+STEP,a["equity"]))
         if cursor>expected:
-            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles,[(s,*v) for s,v in decisions.items()])
+            self.store.commit(symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles,[(s,*v) for s,v in decisions.items()],changed.values())
         return cursor
     def _warmup(self,sym,target,accounts):
         self.mark(sym,"warming",detail="Завантаження історії RSI/EMA200")
@@ -144,13 +159,14 @@ class Scanner:
             self.mark(sym,"error",error=msg)
     def _loop(self):
         self.store.event("info","Live paper scanner запущений. Реальні ордери відсутні.")
+        failures=0
         while not self.stop_event.is_set():
             if self.paused:
                 with self.lock:self.status="paused"
                 self.wake.wait(2);self.wake.clear();continue
             self.cycle_lock.acquire()
             t0=time.monotonic()
-            with self.lock:self.status="scanning";self.last_error=None
+            with self.lock:self.status="scanning";self.last_error=None;self.heartbeat=time.monotonic()
             try:
                 now=self.market.now();target=((now-10_000)//STEP)*STEP
                 with self.lock:self.server_time=now;self.target_end=target
@@ -169,9 +185,10 @@ class Scanner:
                 try:self.store.event("error",msg)
                 except Exception:pass
             finally:
-                with self.lock:self.last_scan=int(time.time()*1000);self.last_duration=round(time.monotonic()-t0,3);self.scan_count+=1
+                with self.lock:self.last_scan=int(time.time()*1000);self.last_duration=round(time.monotonic()-t0,3);self.scan_count+=1;self.heartbeat=time.monotonic()
                 self.cycle_lock.release()
-            delay=3 if self.status=="catchup" else self.cfg["scan_seconds"]
+            failures=failures+1 if self.status=="error" else 0
+            delay=3 if self.status=="catchup" else max(self.cfg["scan_seconds"],min(300,15*2**min(failures,5))) if failures else self.cfg["scan_seconds"]
             self.wake.wait(delay);self.wake.clear()
         with self.lock:self.status="stopped"
     def _demo(self):

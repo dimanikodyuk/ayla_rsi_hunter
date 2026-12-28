@@ -1,21 +1,22 @@
 <!doctype html>
 <html lang="uk">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ayla RSI Hunter</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ayla RSI Hunter</title><meta name="theme-color" content="#101317"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Ayla RSI"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon.png"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
 </head>
 <body>
 <aside class="sidebar">
   <div class="brand"><span class="logo">A<span>↗</span></span><div><strong>AYLA RSI</strong><small>HUNTER</small></div></div>
-  <nav aria-label="Розділи">
-    <button data-tab="overview" class="nav active"><span aria-hidden="true">▦</span> Огляд</button>
-    <button data-tab="market" class="nav"><span aria-hidden="true">⌁</span> Ринок</button>
-    <button data-tab="paper" class="nav"><span aria-hidden="true">◈</span> Paper Trading</button>
-    <button data-tab="trades" class="nav"><span aria-hidden="true">⇄</span> Угоди</button>
-    <button data-tab="backtest" class="nav"><span aria-hidden="true">◫</span> Бектест</button>
-    <button data-tab="diagnostics" class="nav"><span aria-hidden="true">⛭</span> Діагностика</button>
+  <nav class="main-nav" aria-label="Розділи">
+    <button data-tab="overview" class="nav active" aria-label="Огляд"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">Огляд</span><span class="nav-short">Огляд</span></button>
+    <button data-tab="market" class="nav" aria-label="Ринок"><span class="nav-icon" aria-hidden="true">⌁</span><span class="nav-label">Ринок</span><span class="nav-short">Ринок</span></button>
+    <button data-tab="paper" class="nav" aria-label="Paper Trading"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">Paper Trading</span><span class="nav-short">Paper</span></button>
+    <button data-tab="trades" class="nav" aria-label="Угоди"><span class="nav-icon" aria-hidden="true">⇄</span><span class="nav-label">Угоди</span><span class="nav-short">Угоди</span></button>
+    <button data-tab="lab" class="nav" aria-label="Лабораторія"><span class="nav-icon" aria-hidden="true">◫</span><span class="nav-label">Лабораторія</span><span class="nav-short">Аналіз</span></button>
+    <button data-tab="backtest" class="nav" aria-label="Бектест"><span class="nav-icon" aria-hidden="true">☷</span><span class="nav-label">Бектест</span><span class="nav-short">Бектест</span></button>
+    <button data-tab="diagnostics" class="nav" aria-label="Діагностика"><span class="nav-icon" aria-hidden="true">⛭</span><span class="nav-label">Діагностика</span><span class="nav-short">Система</span></button>
   </nav>
-  <div class="side-foot"><span class="dot" id="side-dot"></span><span id="side-status">Підключення…</span><small id="version">v1.2.0</small></div>
+  <div class="side-foot"><span class="dot" id="side-dot"></span><span id="side-status">Підключення…</span><small id="version">v1.3.0</small></div>
 </aside>
 <div class="workspace">
   <header class="topbar"><div><h1 id="page-title">Огляд портфелів</h1><p id="page-subtitle">Віртуальні ф’ючерсні рахунки · USDT perpetual</p></div><div class="top-right"><span id="mode" class="pill">PAPER ONLY</span><button id="refresh" class="btn ghost" title="Оновити активний розділ">↻ Оновити</button></div></header>
@@ -34,7 +35,7 @@
       </div>
       <div class="panel">
         <div class="section-heading"><h2>Відкриті позиції</h2><span id="position-count" class="pill neutral">0</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід</th><th>Маржа</th><th>SL / TP</th><th>Нереаліз. PnL</th><th>Джерело</th></tr></thead><tbody id="positions"></tbody></table></div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід</th><th>Маржа</th><th>SL / TP</th><th>Нереаліз. PnL</th><th>Джерело</th></tr></thead><tbody id="positions"></tbody></table></div>
         <div id="positions-empty" class="empty">Немає відкритих paper-позицій.</div>
       </div>
     </section>
@@ -55,12 +56,12 @@
       </div>
       <div class="panel">
         <div class="section-heading"><div><h2>Монети та стан індикаторів</h2><p class="muted">RSI(14) на останній закритій 1H; EMA200 на останній закритій 4H.</p></div></div>
-        <div class="table-wrap"><table><thead><tr><th>Пара</th><th>Ціна</th><th>RSI 1H</th><th>EMA200 4H</th><th>Тренд 4H</th><th>Закриття · Київ</th><th>Стан</th></tr></thead><tbody id="markets"></tbody></table></div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Пара</th><th>Ціна</th><th>RSI 1H</th><th>EMA200 4H</th><th>Тренд 4H</th><th>Закриття · Київ</th><th>Стан</th></tr></thead><tbody id="markets"></tbody></table></div>
       </div>
-      <div class="panel"><div class="section-heading"><h2>Баланс за монетами</h2><span class="muted">Кожна стратегія має незалежні субрахунки.</span></div><div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Монета</th><th>Капітал</th><th>PnL</th><th>Угод</th><th>Max DD</th></tr></thead><tbody id="account-rows"></tbody></table></div></div>
+      <div class="panel"><div class="section-heading"><h2>Баланс за монетами</h2><span class="muted">Кожна стратегія має незалежні субрахунки.</span></div><div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Стратегія</th><th>Монета</th><th>Капітал</th><th>PnL</th><th>Угод</th><th>Max DD</th></tr></thead><tbody id="account-rows"></tbody></table></div></div>
     </section>
 
-    <section id="paper" class="tab">
+    <section id="paper" class="tab"><div class="mobile-shortcuts"><button class="btn ghost" data-jump="trades">Журнал угод →</button></div>
       <div class="panel">
         <div class="section-heading"><div><h2>Paper Trading</h2><p id="paper-session" class="muted">Очікування стану рахунків…</p></div><div class="actions"><button class="btn ghost danger" id="paper-reset">Скинути paper trading</button></div></div>
         <p id="paper-reset-note" class="footnote">Незалежні віртуальні портфелі: їхні баланси не складаються в один спільний рахунок.</p>
@@ -72,24 +73,56 @@
         <div class="legend" id="paper-legend"></div><canvas id="paper-chart" aria-label="Графік paper trading"></canvas><div id="paper-empty" class="empty" hidden>Перша історична точка з'явиться після закриття години.</div>
       </div>
       <div class="panel"><div class="section-heading"><h2>Відкриті paper-позиції</h2><span id="paper-open-n" class="pill neutral">0</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Стратегія</th><th>Пара</th><th>Час входу · Київ</th><th>Бік</th><th>Вхід</th><th>Маржа</th><th>SL / TP</th><th>Нереаліз. PnL</th></tr></thead><tbody id="paper-positions"></tbody></table></div><div id="paper-pos-empty" class="empty">Немає відкритих позицій.</div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Стратегія</th><th>Пара</th><th>Час входу · Київ</th><th>Бік</th><th>Вхід</th><th>Маржа</th><th>SL / TP</th><th>Нереаліз. PnL</th></tr></thead><tbody id="paper-positions"></tbody></table></div><div id="paper-pos-empty" class="empty">Немає відкритих позицій.</div>
       </div>
       <div class="panel"><div class="section-heading"><h2>Останні закриті угоди</h2><button id="paper-all-trades" class="btn ghost">Усі угоди</button></div>
-        <div class="table-wrap"><table><thead><tr><th>Закриття · Київ</th><th>Стратегія</th><th>Монета</th><th>Бік</th><th>Причина</th><th>Чистий PnL</th></tr></thead><tbody id="paper-trades"></tbody></table></div><div id="paper-trade-empty" class="empty">Угод поки немає.</div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Закриття · Київ</th><th>Стратегія</th><th>Монета</th><th>Бік</th><th>Причина</th><th>Чистий PnL</th></tr></thead><tbody id="paper-trades"></tbody></table></div><div id="paper-trade-empty" class="empty">Угод поки немає.</div>
       </div>
     </section>
 
-    <section id="trades" class="tab">
+    <section id="trades" class="tab"><div class="mobile-shortcuts"><button class="btn ghost" data-jump="paper">← Paper Trading</button></div>
       <div class="panel">
         <div class="section-heading"><div><h2>Журнал закритих угод</h2><p class="muted">Усі PnL з урахуванням комісії, funding і модельного прослизання.</p></div><a href="/api/trades.csv" class="btn ghost" id="export-trades">CSV (до 10 000)</a></div>
         <div class="filters"><label>Стратегія<select id="trade-strategy"><option value="">Усі</option><optgroup label="RSI Short"><option value="rsi_short_soft">RSI Short · М’які</option><option value="rsi_short_medium">RSI Short · Середні</option><option value="rsi_short">RSI Short · Жорсткі</option></optgroup><optgroup label="RSI Trend Short"><option value="trend_short_soft">RSI Trend Short · М’які</option><option value="trend_short_medium">RSI Trend Short · Середні</option><option value="trend_short">RSI Trend Short · Жорсткі</option></optgroup><optgroup label="RSI Adaptive"><option value="adaptive_soft">RSI Adaptive · М’які</option><option value="adaptive_medium">RSI Adaptive · Середні</option><option value="adaptive">RSI Adaptive · Жорсткі</option></optgroup></select></label><label>Монета<select id="trade-symbol"><option value="">Усі</option></select></label></div>
-        <div class="table-wrap"><table><thead><tr><th>Закриття · Київ</th><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід → вихід</th><th>Причина</th><th>Комісії</th><th>Funding</th><th>PnL</th><th>Джерело</th></tr></thead><tbody id="trade-rows"></tbody></table></div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Закриття · Київ</th><th>Стратегія</th><th>Пара</th><th>Бік</th><th>Вхід → вихід</th><th>Причина</th><th>Комісії</th><th>Funding</th><th>PnL</th><th>Джерело</th></tr></thead><tbody id="trade-rows"></tbody></table></div>
         <div id="trade-empty" class="empty">Угод поки немає.</div>
         <div class="pager"><button class="btn ghost" id="prev">←</button><span id="trade-pages">0 угод</span><button class="btn ghost" id="next">→</button></div>
       </div>
     </section>
 
-    <section id="backtest" class="tab">
+    <section id="lab" class="tab">
+      <div class="panel">
+        <div class="section-heading"><div><h2>Autonomous Lab</h2><p class="muted">Торгова логіка v1.2 незмінна. Аналіз не відкриває позиції.</p></div><button class="btn ghost" data-jump="backtest">Бектест →</button></div>
+        <div class="lab-filters">
+          <label title="Фільтр за часом входу">Період<select id="lab-days"><option value="7">7 днів</option><option value="30" selected>30 днів</option><option value="90">90 днів</option><option value="180">180 днів</option><option value="365">365 днів</option></select></label>
+          <label title="Forward: лише входи після початку v1.3">Вибірка<select id="lab-scope"><option value="forward" selected>Після v1.3</option><option value="all">Вся історія в періоді</option></select></label>
+          <label>Профіль<select id="lab-strategy"><option value="">Усі профілі</option></select></label>
+          <label>Монета<select id="lab-symbol"><option value="">Усі монети</option></select></label>
+          <label title="Фільтр за джерелом входу. Live-вхід не гарантує, що весь подальший рух був спостережений наживо.">Джерело<select id="lab-source"><option value="all">Усі</option><option value="live">Live-вхід</option><option value="catchup">Відтворення</option><option value="demo">Демо</option></select></label>
+        </div>
+        <div id="lab-window" class="footnote" role="status">Очікування даних…</div>
+        <div id="lab-summary" class="detail-grid"></div>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><div><h2>Strategy Ranking</h2><p class="muted">Чистий PnL закритих угод; DD — просадка накопиченого закритого PnL у USDT, не ринкової equity. 9 незалежних портфелів, не спільний депозит.</p></div></div>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Профіль</th><th>Угоди</th><th>PnL, USDT</th><th>Win Rate</th><th>PF</th><th>Сер. PnL</th><th>Сер. тривалість, год</th><th>Сер. виграш</th><th>Сер. збиток</th><th>Серія збитків</th><th>Серія виграшів</th><th>Закритий DD</th><th>Комісії</th><th>Funding</th><th>Вибірка</th></tr></thead><tbody id="lab-ranking"></tbody></table></div>
+      </div>
+      <div class="lab-pair">
+        <div class="panel"><h2>Coin Ranking</h2><p class="muted">При всіх профілях підсумок агрегує окремі, потенційно корельовані угоди.</p><div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Монета</th><th>Угоди</th><th>PnL</th><th>WR</th><th>PF</th></tr></thead><tbody id="lab-coins"></tbody></table></div></div>
+        <div class="panel"><h2>Market Regime</h2><p class="muted">4H ціна вище/нижче EMA200 на 1%; між порогами — зона флету. Це описова евристика, не новий фільтр.</p><div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Режим при вході</th><th>Угоди</th><th>PnL</th><th>WR</th><th>PF</th></tr></thead><tbody id="lab-regimes"></tbody></table></div></div>
+      </div>
+      <div class="panel">
+        <div class="section-heading"><div><h2>Heatmap · день × година</h2><p id="heat-note" class="muted"></p></div><select id="heat-metric" aria-label="Показник"><option value="pnl">Чистий PnL</option><option value="trades">Закриті угоди</option><option value="candidates">RSI-перетини</option><option value="wins">Win Rate</option></select></div>
+        <div class="table-wrap heat-wrap"><table class="heat-table" aria-label="Теплова карта за часом входу"><thead id="heat-head"></thead><tbody id="heat-rows"></tbody></table></div>
+        <div class="heat-legend"><span class="heat-d3">−</span><span class="heat-d1"> </span><span class="heat-empty">—</span><span class="heat-u1"> </span><span class="heat-u3">+</span><small>—: немає спостережень</small></div>
+      </div>
+      <div class="panel"><h2>Signal Research · 1 / 4 / 24 години</h2><p class="muted">Кожен RSI-перетин, включно з відхиленими. Середній напрямний рух ціни від open до точного close горизонту, без плеча, SL/TP, funding і витрат; НЕ PnL. N — завершений горизонт.</p>
+        <div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Профіль</th><th>Перетини</th><th>Входи</th><th>З відтворенням</th><th>1 год: рух / N</th><th>4 год: рух / N</th><th>24 год: рух / N</th><th>24 год: вірний напрямок</th></tr></thead><tbody id="lab-research"></tbody></table></div>
+        <h3 class="subhead">За причиною рішення</h3><div class="table-wrap"><table class="mobile-cards"><thead><tr><th>Причина</th><th>Перетини</th><th>1 год: рух / N</th><th>4 год: рух / N</th><th>24 год: рух / N</th></tr></thead><tbody id="lab-reasons"></tbody></table></div>
+      </div>
+    </section>
+
+    <section id="backtest" class="tab"><div class="mobile-shortcuts"><button class="btn ghost" data-jump="lab">← Лабораторія</button></div>
       <div class="panel">
         <div class="section-heading"><div><h2>Історичне тестування</h2><p class="muted">Вбудовані реальні 15m свічки Bybit, mark price і funding. Архів: 01.01.2025–24.12.2026.</p></div></div>
         <div class="presets"><button class="btn ghost preset" data-start="2025-01-01" data-end="2025-12-31">2025</button><button class="btn ghost preset" data-start="2026-01-01" data-end="2026-12-24">2026</button><button class="btn ghost preset" data-start="2026-10-01" data-end="2026-12-24">IV квартал 2026</button><button class="btn ghost preset" data-start="2025-01-01" data-end="2026-12-24">Увесь період</button></div>
@@ -126,6 +159,7 @@
         <div class="table-wrap"><table><thead><tr><th>Профіль</th><th>Перевірки</th><th>Немає RSI</th><th>Без перетину</th><th>EMA блокує</th><th>Позиція</th><th>Баланс / інше</th><th>Входи</th><th>Частка входів</th></tr></thead><tbody id="diag-funnel"></tbody></table></div>
         <div class="table-wrap"><table><thead><tr><th>Профіль</th><th>Монета</th><th>Остання перевірка</th><th>RSI</th><th>Рішення</th><th>Джерело</th></tr></thead><tbody id="diag-last"></tbody></table></div>
       </div>
+      <div class="panel"><div class="section-heading"><div><h2>Автономність та ресурси</h2><p class="muted">Автозбереження раз на добу UTC, watchdog та контроль ресурсів.</p></div><a id="daily-report" class="btn ghost" href="/api/report/latest" hidden>Щоденний JSON ↓</a></div><div id="health-grid" class="detail-grid"></div><p id="health-note" class="footnote"></p></div>
       <div class="panel"><h2>Останні сигнали</h2><div class="table-wrap"><table><thead><tr><th>Час · Київ</th><th>Стратегія</th><th>Монета</th><th>Сигнал</th><th>RSI</th><th>Джерело</th></tr></thead><tbody id="diag-signals"></tbody></table></div><div id="signals-empty" class="empty">Сигнали ще не сформовані.</div></div>
       <div class="panel"><h2>Журнал системи</h2><div id="diag-events" class="log-list"></div></div>
       <div class="panel"><h2>Модель виконання</h2><ul class="details"><li>Тільки закриті 15m свічки. Сигнал на попередній закритій 1H, виконання змодельоване за відкриттям наступної свічки.</li><li>Вхід і вихід стають видимими після закриття базової свічки; затримка до 15–16 хвилин. Пропущені свічки позначаються як відтворення, а не live-спостереження.</li><li>Комісії, funding, прослизання, SL/TP і приблизна ліквідація. Не моделюється мінімальний розмір ордера, тиковий спред, точні біржові ризик-тири.</li><li>SQLite з атомарним записом курсора кожної монети та позицій; після перезапуску продовжує з останньої збереженої свічки.</li></ul></div>

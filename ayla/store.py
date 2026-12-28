@@ -1,6 +1,7 @@
 import sqlite3,json,time,uuid
 from pathlib import Path
 from .engine import STRATEGIES,BASE_STRATEGIES,make_account,summarize,STEP,HOUR,FOUR
+from .research import regime
 
 def dump(value):return json.dumps(value,separators=(",",":"),ensure_ascii=False,allow_nan=False)
 def load(value):return json.loads(value)
@@ -21,6 +22,7 @@ class Store:
               CREATE TABLE IF NOT EXISTS accounts(strategy TEXT NOT NULL,symbol TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(strategy,symbol));
               CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY, strategy TEXT NOT NULL,symbol TEXT NOT NULL,entry_t INTEGER NOT NULL,exit_t INTEGER NOT NULL,pnl REAL NOT NULL,data TEXT NOT NULL, UNIQUE(strategy,symbol,entry_t,exit_t));
               CREATE INDEX IF NOT EXISTS trades_time ON trades(exit_t DESC);
+              CREATE INDEX IF NOT EXISTS trades_entry ON trades(entry_t);
               CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY,strategy TEXT NOT NULL,symbol TEXT NOT NULL,t INTEGER NOT NULL,data TEXT NOT NULL,UNIQUE(strategy,symbol,t));
               CREATE INDEX IF NOT EXISTS signals_time ON signals(t DESC);
               CREATE TABLE IF NOT EXISTS samples(strategy TEXT NOT NULL,symbol TEXT NOT NULL,t INTEGER NOT NULL,equity REAL NOT NULL,PRIMARY KEY(strategy,symbol,t));
@@ -28,6 +30,10 @@ class Store:
               CREATE TABLE IF NOT EXISTS candles(symbol TEXT NOT NULL,t INTEGER NOT NULL,o REAL NOT NULL,h REAL NOT NULL,l REAL NOT NULL,c REAL NOT NULL,rsi REAL,ema REAL,reconstructed INTEGER NOT NULL,PRIMARY KEY(symbol,t));
               CREATE TABLE IF NOT EXISTS decisions(strategy TEXT NOT NULL,symbol TEXT NOT NULL,counters TEXT NOT NULL,last TEXT NOT NULL,
                   PRIMARY KEY(strategy,symbol));
+              CREATE TABLE IF NOT EXISTS research(strategy TEXT NOT NULL,symbol TEXT NOT NULL,t INTEGER NOT NULL,done INTEGER NOT NULL,data TEXT NOT NULL,
+                  PRIMARY KEY(strategy,symbol,t));
+              CREATE INDEX IF NOT EXISTS research_time ON research(t);
+              CREATE INDEX IF NOT EXISTS research_pending ON research(symbol,done,t);
               CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER NOT NULL,level TEXT NOT NULL,message TEXT NOT NULL);
             """)
             row=c.execute("SELECT v FROM meta WHERE k='config'").fetchone()
@@ -74,6 +80,10 @@ class Store:
             elif not row:
                 for k,v in (("profile_started",{s:now for s in STRATEGIES}),("comparison_started",now)):
                     c.execute("INSERT INTO meta VALUES(?,?)",(k,dump(v)))
+            if c.execute("SELECT 1 FROM meta WHERE k='lab_started'").fetchone() is None:
+                cursor=c.execute("SELECT MAX(cursor) FROM market").fetchone()[0]
+                activated=(cursor+STEP if cursor is not None else 0) if historical else max(((now+STEP-1)//STEP)*STEP,cursor+STEP if cursor is not None else 0)
+                c.execute("INSERT INTO meta VALUES('lab_started',?)",(dump(activated),))
             for s in STRATEGIES:
                 for p in self.symbols:
                     account=make_account(capital/len(self.symbols))
@@ -94,7 +104,7 @@ class Store:
             row=c.execute("SELECT * FROM market WHERE symbol=?",(symbol,)).fetchone()
             a={r["strategy"]:load(r["state"]) for r in c.execute("SELECT strategy,state FROM accounts WHERE symbol=?",(symbol,))}
         return (None if row is None else {**dict(row),"indicator":load(row["indicator"])}),a
-    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles=(),decisions=()):
+    def commit(self,symbol,expected,cursor,ind,price,mark,accounts,trades,signals,samples,candles=(),decisions=(),research=()):
         # Single transaction: persist cursor, accounts, trade journal, samples together.
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -119,7 +129,12 @@ class Store:
                 for k,v in delta.items():counters[k]=counters.get(k,0)+v
                 c.execute("""INSERT INTO decisions VALUES(?,?,?,?) ON CONFLICT(strategy,symbol) DO UPDATE SET
                       counters=excluded.counters,last=excluded.last""",(ident,symbol,dump(counters),dump(last)))
+            for x in research:
+                c.execute("""INSERT INTO research VALUES(?,?,?,?,?) ON CONFLICT(strategy,symbol,t) DO UPDATE SET
+                    done=excluded.done,data=excluded.data""",(x["strategy"],symbol,x["t"],int(x["r24"] is not None),dump(x)))
             self._write_candles(c,symbol,cursor,candles)
+    def pending_research(self,symbol):
+        with self.connect() as c:return [load(r[0]) for r in c.execute("SELECT data FROM research WHERE symbol=? AND done=0 ORDER BY t",(symbol,))]
     def _write_candles(self,c,symbol,cursor,rows):
         if rows:
             c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)",((symbol,*r) for r in rows))
@@ -159,11 +174,11 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             cfg=load(c.execute("SELECT v FROM meta WHERE k='config'").fetchone()[0])
             cfg["capital"]=capital
-            for table in ("trades","signals","samples","market","accounts","decisions"):
+            for table in ("trades","signals","samples","market","accounts","decisions","research"):
                 c.execute("DELETE FROM "+table)
             for st in STRATEGIES:
                 for sym in self.symbols:c.execute("INSERT INTO accounts VALUES(?,?,?)",(st,sym,dump(make_account(capital/len(self.symbols)))))
-            for k,v in (("config",cfg),("paper_started",now),("last_paper_backup",backup.name),("profile_started",{s:now for s in STRATEGIES}),("comparison_started",now),("migration_backup",None)):
+            for k,v in (("config",cfg),("paper_started",now),("last_paper_backup",backup.name),("profile_started",{s:now for s in STRATEGIES}),("comparison_started",now),("migration_backup",None),("lab_started",((now+STEP-1)//STEP)*STEP)):
                 c.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",(k,dump(v)))
             c.execute("INSERT INTO events(t,level,message) VALUES(?,?,?)",(now,"info",f"Paper скинуто: {capital:g} USDT / стратегія. Копія: {backup.name}"))
         self.capital=float(capital)
@@ -177,6 +192,7 @@ class Store:
         with self.connect() as c:
             c.execute("DELETE FROM samples WHERE t<?",(cutoff,))
             c.execute("DELETE FROM signals WHERE t<?",(cutoff,))
+            c.execute("DELETE FROM research WHERE done=1 AND t<?",(cutoff,))
     def state(self):
         with self.connect() as c:
             c.execute("BEGIN")
@@ -187,7 +203,7 @@ class Store:
                 i=load(r["indicator"]);h1=i["h1"];h4=i["h4"]
                 trend=0 if h4["ema"] is None else (h4["close"]>h4["ema"])-(h4["close"]<h4["ema"])
                 markets.append(dict(symbol=r["symbol"],cursor=r["cursor"],price=r["price"],mark=r["mark"],updated=r["updated"],
-                                    rsi=h1["rsi"],prior_rsi=h1["prior_rsi"],ema4=h4["ema"],close4=h4["close"],trend=trend,ready=h4["ema"] is not None and h1["rsi"] is not None))
+                                    rsi=h1["rsi"],prior_rsi=h1["prior_rsi"],regime=regime(i),ema4=h4["ema"],close4=h4["close"],trend=trend,ready=h4["ema"] is not None and h1["rsi"] is not None))
         grouped=[]
         for ident,spec in STRATEGIES.items():
             q=[a for a in ac if a["strategy"]==ident]
@@ -239,7 +255,7 @@ class Store:
     def diagnostics(self):
         with self.connect() as c:
             events=[dict(r) for r in c.execute("SELECT t,level,message FROM events ORDER BY id DESC LIMIT 80")]
-            counts={k:c.execute("SELECT COUNT(*) FROM "+k).fetchone()[0] for k in ("trades","signals","samples","market","accounts")}
+            counts={k:c.execute("SELECT COUNT(*) FROM "+k).fetchone()[0] for k in ("trades","signals","samples","market","accounts","research")}
             signals=[load(r[0]) for r in c.execute("SELECT data FROM signals ORDER BY t DESC,id DESC LIMIT 60")]
             check=c.execute("PRAGMA quick_check(1)").fetchone()[0]
         size=sum(p.stat().st_size for p in (self.path,Path(str(self.path)+"-wal"),Path(str(self.path)+"-shm")) if p.exists())
